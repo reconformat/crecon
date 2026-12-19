@@ -140,19 +140,34 @@ static void read_variable(const readers* r, void* table, const char* name) {
     free(values);
 }
 
+/* The readers through void* tables: wrappers, since calling a function through a pointer of
+   another type is undefined (and UBSan's -fsanitize=function says so) */
+#define READERS(kind, T)                                                                                          \
+    static recon_status kind##_value(void* t, const char* v, msgpack_object* o, size_t c, size_t* n) {          \
+        return recon_##kind##_table_read_value((T*) t, v, o, c, n);                                             \
+    }                                                                                                            \
+    static recon_status kind##_double(void* t, const char* v, double* o, size_t c, size_t* n) {                 \
+        return recon_##kind##_table_read_double((T*) t, v, o, c, n);                                            \
+    }                                                                                                            \
+    static recon_status kind##_float(void* t, const char* v, float* o, size_t c, size_t* n) {                   \
+        return recon_##kind##_table_read_float((T*) t, v, o, c, n);                                             \
+    }                                                                                                            \
+    static recon_status kind##_int64(void* t, const char* v, int64_t* o, size_t c, size_t* n) {                 \
+        return recon_##kind##_table_read_int64((T*) t, v, o, c, n);                                             \
+    }                                                                                                            \
+    static recon_status kind##_bool(void* t, const char* v, bool* o, size_t c, size_t* n) {                     \
+        return recon_##kind##_table_read_bool((T*) t, v, o, c, n);                                              \
+    }                                                                                                            \
+    static recon_status kind##_type(void* t, const char* v, recon_column_type* type) {                          \
+        return recon_##kind##_table_column_type((T*) t, v, type);                                               \
+    }                                                                                                            \
+    static const readers kind##_readers = {kind##_value, kind##_double, kind##_float, kind##_int64, kind##_bool, \
+        kind##_type};
+
 #ifdef FUZZ_WALL
-
-static const readers wall_readers = {
-    (read_value_fn) recon_wall_table_read_value, (read_double_fn) recon_wall_table_read_double,
-    (read_float_fn) recon_wall_table_read_float, (read_int64_fn) recon_wall_table_read_int64,
-    (read_bool_fn) recon_wall_table_read_bool, (column_type_fn) recon_wall_table_column_type};
-
+READERS(wall, recon_wall_table)
 #endif
-
-static const readers meld_readers = {
-    (read_value_fn) recon_meld_table_read_value, (read_double_fn) recon_meld_table_read_double,
-    (read_float_fn) recon_meld_table_read_float, (read_int64_fn) recon_meld_table_read_int64,
-    (read_bool_fn) recon_meld_table_read_bool, (column_type_fn) recon_meld_table_column_type};
+READERS(meld, recon_meld_table)
 
 static void read_meld(recon_meld* meld) {
     size_t nt, no, nv, nf, t, v, f, n, length;
