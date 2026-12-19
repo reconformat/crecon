@@ -24,6 +24,9 @@ typedef struct {
 
 #define BUFFER_STRING_LENGTH 30
 
+/* Every %TEST_FAILED% line counts; main exits non-zero if there were any, for CTest. */
+static int failures = 0;
+
 recon_status test1_write_mobj_field(recon_wall_object object) {
     recon_status status = RECON_OK;
     int no_array_elements = 3, i = 0;
@@ -181,11 +184,13 @@ void test1() {
     printf("wallwritetest test 1\n");
     status = recon_wall_create("test.wll", 1, nobjects, &wall);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed creating file\n");
         return;
     }
     status = recon_wall_add_table(wall, "myTable", nsignals, naliases, &table);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed adding table\n");
         return;
     }
@@ -196,7 +201,8 @@ void test1() {
         sprintf(aliasname, "%i%s", i, "elbairav");
         status = recon_wall_table_add_signal(table, signalname);
         if (status != RECON_OK) {
-            printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed adding signal %s, error=%i\n", signalname, status);
+            failures++;
+        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed adding signal %s, error=%i\n", signalname, status);
             return;
         }
         status = recon_transform_create_affine(&transform, -1.0, (double) i);
@@ -208,68 +214,79 @@ void test1() {
     }
     status = recon_wall_add_object(wall, "object1", &object);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to add object\n");
         return;
     }
 
     status = recon_wall_flush(wall);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed flush\n");
         return;
     }
     for (i = 0; i < nfields; i++) {
         status = recon_wall_start_field_entry(object);
         if (status != RECON_OK) {
-            printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to start field entry\n");
+            failures++;
+        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to start field entry\n");
             return;
         }
         fieldname = (char*) malloc(6 + recon_util_digits(i));
         sprintf(fieldname, "field%i", i);
         status = recon_wall_object_add_field_int(object, fieldname, i);
         if (status != RECON_OK) {
-            printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to add field entry\n");
+            failures++;
+        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to add field entry\n");
             return;
         }
         free(fieldname);
         status = recon_wall_end_field_entry(object);
         if (status != RECON_OK) {
-            printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to end field entry\n");
+            failures++;
+        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to end field entry\n");
             return;
         }
     }
     status = test1_write_mobj_field(object);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to write complex object field\n");
         return;
     }
     for (i = 0; i < nrows; i++) {
         status = recon_wall_table_start_row(table);
         if (status != RECON_OK) {
-            printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed row start\n");
+            failures++;
+        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed row start\n");
             return;
         }
         for (j = 0; j < nsignals; j++) {
             status = recon_wall_table_row_add_double(table, 1.0 * (j + 1));
             if (status != RECON_OK) {
-                printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed row write\n");
+                failures++;
+        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed row write\n");
                 return;
             }
         }
         status = recon_wall_table_end_row(table);
         if (status != RECON_OK) {
-            printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed row end\n");
+            failures++;
+        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed row end\n");
             return;
         }
         if (i % nflush == 0) {
             status = recon_wall_flush(wall);
             if (status != RECON_OK) {
-                printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed flush\n");
+                failures++;
+        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed flush\n");
                 return;
             }
         }
     }
     status = recon_wall_close(wall);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed close\n");
         return;
     }
@@ -278,10 +295,12 @@ void test1() {
     if (status != RECON_OK) {
         switch (status) {
             case RECON_READ_ERROR:
-                printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed read\n");
+                failures++;
+        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed read\n");
                 return;
             case RECON_DESERIALIZATION_ERROR:
-                printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed deser\n");
+                failures++;
+        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed deser\n");
                 return;
         }
 
@@ -289,12 +308,14 @@ void test1() {
 
     status = recon_wall_find_table(wall2, "myTable", &table2);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed finding table\n");
         return;
     }
 
     status = recon_wall_table_count_rows(table2, &nrows2);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed counting rows\n");
         return;
     }
@@ -303,15 +324,28 @@ void test1() {
 
     status = recon_wall_table_get_signal_double(table2, "variable1", signal);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed reading signal (%i)\n", status);
         return;
     }
+    if (nrows2 != nrows) {
+        failures++;
+        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Expected %i rows, found %i\n", nrows, nrows2);
+    }
     for (i = 0; i < nrows2; i++) {
         fprintf(stderr, "%f,", signal[i]);
+        if (signal[i] != 2.0) {
+            failures++;
+            printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=variable1 row %i is %f, not 2\n", i, signal[i]);
+            return;
+        }
     }
 
+    /* The alias is aff(-1, 1) of variable1; its values are not checked until C3 fixes affine
+     * (crecon computes (x + o) * s, the spec x * s + o) */
     status = recon_wall_table_get_signal_double(table2, "1elbairav", signal);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed reading signal\n");
         return;
     }
@@ -321,26 +355,32 @@ void test1() {
 
     status = recon_wall_find_object(wall2, "object1", &object2);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to find object\n");
         return;
     }
     status = recon_wall_object_get_fields(object2);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to find object in file\n");
         return;
     }
     status = recon_wall_object_find_field(object2, "field0", &fieldindex);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to find field\n");
         return;
     }
     status = test1_read_myobj(object2);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to read complex object field\n");
         return;
     }
+    free(signal);
     status = recon_wall_close(wall2);
     if (status != RECON_OK) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed close\n");
         return;
     }
@@ -351,7 +391,9 @@ void test2() {
     unsigned char* a = (unsigned char*) malloc(8);
     recon_util_int_to_bytes(22, a + 4);
     i = recon_util_bytes_to_int(a + 4);
+    free(a);
     if (i != 22) {
+        failures++;
         printf("%%TEST_FAILED%% time=0 testname=test2 (wallwritetest) message=Failed: %i\n", i);
         return;
     }
@@ -368,8 +410,13 @@ int main(int argc, char** argv) {
     time(&t1);
     printf("%%TEST_FINISHED%% time=%d test1 (wallwritetest) \n", (int) (t1 - t0));
 
+    printf("%%TEST_STARTED%% test2 (wallwritetest)\n");
+    test2();
+    printf("%%TEST_FINISHED%% time=0 test2 (wallwritetest) \n");
+
     printf("%%SUITE_FINISHED%% time=%d\n", (int) (t1 - t0));
 
-    return (EXIT_SUCCESS);
+    printf("%d failure(s)\n", failures);
+    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 

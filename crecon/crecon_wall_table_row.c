@@ -152,7 +152,7 @@ recon_status recon_wall_table_count_rows(recon_wall_table tab, int* nrows) {
 #define RECON_WALL_ROW_BUFFER_SIZE 100
 
 recon_status recon_object_buffer_create(recon_wall_row_buffer** buffer) {
-    *buffer = (recon_wall_row_buffer*) malloc(sizeof (recon_wall_row_buffer*));
+    *buffer = (recon_wall_row_buffer*) malloc(sizeof (recon_wall_row_buffer));
     (*buffer)->data = (recon_wall_row*) malloc(RECON_WALL_ROW_BUFFER_SIZE * sizeof (recon_wall_row));
     (*buffer)->alloc = RECON_WALL_ROW_BUFFER_SIZE;
     (*buffer)->size = 0;

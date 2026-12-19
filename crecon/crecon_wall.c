@@ -15,7 +15,7 @@ recon_status recon_wall_open(const char *filename, recon_wall* out) {
         perror("Error opening wall file");
         return RECON_READ_ERROR;
     }
-    *out = (recon_wall) malloc(sizeof (wall_file));
+    *out = (recon_wall) calloc(1, sizeof (wall_file));
     wall = (wall_file*) *out;
     wall->fp = fp;
     rewind(wall->fp);
@@ -31,6 +31,7 @@ recon_status recon_wall_open(const char *filename, recon_wall* out) {
     if (RECON_OK != status) {
         return status;
     }
+    wall->datastart = 18 + (long) *header_size;
     header_data = (char*) malloc(*header_size);
     if (*header_size != fread(header_data, 1, *header_size, wall->fp)) {
         return RECON_READ_ERROR;
@@ -281,14 +282,15 @@ recon_status recon_wall_visit_table_elements(msgpack_object_map map, msgpack_obj
 recon_status recon_wall_create(char* filename, int nTables, int nObjects, recon_wall* out) {
     FILE* fp;
     wall_file* wall;
-    *out = (recon_wall) malloc(sizeof (wall_file));
-    fp = fopen(filename, "w");
+    *out = (recon_wall) calloc(1, sizeof (wall_file));
+    fp = fopen(filename, "wb");
     wall = (wall_file*) * out;
     wall->fp = fp;
     wall->nfmeta = 0;
     wall->ntables = nTables;
     wall->nobjects = nObjects;
     wall->nrows = -1;
+    wall->datastart = 0;
     if (nTables > 0) {
         wall->tables = (wall_table*) malloc(nTables * sizeof (wall_table));
     }
@@ -445,7 +447,7 @@ recon_status recon_wall_flush(recon_wall wall) {
     }
     size = file->buffer->size;
     if (size > 0) {
-        if (0 != fseek(file->fp, 0, SEEK_SET) || ferror(file->fp)) {
+        if (0 != fseek(file->fp, 0, SEEK_END) || ferror(file->fp)) {
             return RECON_WRITE_ERROR;
         }
         if (size == fwrite(file->buffer->data, 1, size, file->fp)) {
@@ -506,6 +508,11 @@ recon_status recon_wall_visit_rows(wall_file* file) {
         return status;
     }
     file->nrows = 0;
+    if (0 != fseek(file->fp, file->datastart, SEEK_SET)) {
+        free(sizeindicator);
+        free(row_data);
+        return RECON_READ_ERROR;
+    }
     while (4 == fread(sizeindicator, 1, 4, file->fp)) {
         n = recon_util_bytes_to_int(sizeindicator);
         row_data = (char*) realloc(row_data, n);
@@ -516,7 +523,6 @@ recon_status recon_wall_visit_rows(wall_file* file) {
             row_data = NULL;
             return RECON_READ_ERROR;
         }
-        rewind(file->fp);
         status = recon_wall_row_buffer_append(file->rows, row_data, n);
         if (status != RECON_OK) {
             free(sizeindicator);

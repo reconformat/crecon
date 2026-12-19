@@ -96,8 +96,9 @@ extern "C" {
 		//Field writing variables
 		wall_object* currentfield;
 		size_t positionatfieldstart;
-		// Row reading
-		size_t nrows;
+		// Row reading: nrows is -1 until the entries have been read
+		long nrows;
+		long datastart;
 		recon_wall_row_buffer* rows;
 	} wall_file;
 
