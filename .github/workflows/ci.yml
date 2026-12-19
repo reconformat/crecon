@@ -50,7 +50,7 @@ jobs:
       - run: ctest --preset gcc
 
   sanitize:
-    # Leak detection is off (CMakePresets.json) until C3 fixes ownership
+    # With leak detection (ASAN_OPTIONS in the sanitize test preset)
     name: Linux clang ASan + UBSan
     runs-on: ubuntu-latest
     steps:
