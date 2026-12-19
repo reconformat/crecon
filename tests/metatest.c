@@ -1,6 +1,9 @@
 /*
  * Metadata round trip: file, table, variable (signal and alias) and object metadata of every
  * type, including a nested value, written and read back; and the errors the writers give.
+ *
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
  */
 #include "test.h"
 

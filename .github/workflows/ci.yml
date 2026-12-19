@@ -1,3 +1,6 @@
+# Copyright (c) 2026 CAE Tech Limited
+# SPDX-License-Identifier: MIT
+
 name: CI
 
 on:
@@ -92,6 +95,34 @@ jobs:
       - run: cmake --preset sanitize
       - run: cmake --build --preset sanitize
       - run: ctest --preset sanitize
+
+  vcpkg:
+    # The overlay port (ports/crecon) built from this checkout, msgpack-c and bzip2 from vcpkg,
+    # then tests/consumer built against it with vcpkg's toolchain
+    name: vcpkg port
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: lukka/get-cmake@v4.5.1
+      - name: Port version matches project(VERSION)
+        run: |
+          project=$(sed -n 's/^ *VERSION \([0-9.]*\)$/\1/p' CMakeLists.txt | head -1)
+          port=$(python3 -c "import json; print(json.load(open('ports/crecon/vcpkg.json'))['version'])")
+          echo "project $project, port $port"
+          [ "$project" = "$port" ]
+      - run: git clone --depth 1 https://github.com/microsoft/vcpkg "$RUNNER_TEMP/vcpkg" && "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+      - name: vcpkg install crecon
+        env:
+          CRECON_SOURCE_DIR: ${{ github.workspace }}
+          VCPKG_KEEP_ENV_VARS: CRECON_SOURCE_DIR
+        run: |
+          "$RUNNER_TEMP/vcpkg/vcpkg" install crecon --overlay-ports=ports
+      - name: Consumer
+        run: |
+          cmake -S tests/consumer -B "$RUNNER_TEMP/consumer" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_TOOLCHAIN_FILE=$RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake"
+          cmake --build "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer" && ./consumer
 
   msvc:
     name: Windows MSVC ${{ matrix.shared == 'ON' && 'shared' || 'static' }}

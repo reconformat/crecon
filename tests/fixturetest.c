@@ -3,6 +3,9 @@
  * from each fixture's expected.json: metadata, aliases with every transform, object fields
  * replaced in file order, tolerated header oddities, empty tables, truncated and corrupt files,
  * and walls written by crecon 1.0.
+ *
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
  */
 #include <math.h>
 #include "test.h"

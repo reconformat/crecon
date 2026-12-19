@@ -74,13 +74,27 @@ On Windows give `check.py` a Windows path to `recon-dump.exe` (`cygpath -w`).
   workflow (`.github/workflows/fuzz.yml`) runs libFuzzer 2 min/target per push, 30 min weekly,
   with `tests/fuzz/recon.dict`; crashing inputs are uploaded as artifacts. MinGW clang has no
   libFuzzer, so libFuzzer only runs in CI here.
+- Releases (C8): `.github/workflows/release.yml` on a `vX.Y.Z` tag (checked against
+  `project(VERSION)`): Release build, ctest, `cpack` (TGZ on Linux, ZIP on Windows) for linux-x64
+  and windows-x64 (MSVC) x static/shared, a check that each archive has `share/doc/crecon/`
+  `LICENSE`, `LICENSE.msgpack-c`, `NOTICE.msgpack-c`, `LICENSE.bzip2`, then a draft GitHub release
+  with SHA256SUMS. Pull requests touching packaging build the archives only. `ports/crecon` is a
+  vcpkg overlay port (`version` must equal `project(VERSION)`, checked in CI; `SHA512 0` until a
+  tag exists); CI's `vcpkg` job installs it from the checkout (`CRECON_SOURCE_DIR`) and builds
+  `tests/consumer` with vcpkg's toolchain.
+- Licence headers: files derived from the 2014-2015 code (`crecon.h`, `crecon_impl.h`,
+  `crecon_wall.c`, `crecon_transform.c`, `crecon_util.c`, and C4's rewrites `crecon_meta.c`,
+  `crecon_object.c`, `crecon_table.c`, `tests/apitest.c`) name CyDesign Limited then CAE Tech
+  Limited; files new in 2026 name CAE Tech Limited; all say `SPDX-License-Identifier: MIT`. New
+  files get the CAE header.
 - MinGW's default printf has no `%zu`: the tests define `__USE_MINGW_ANSI_STDIO`.
 - Newer gcc (14+) and clang make implicit function declarations and int-to-pointer assignments
   errors: every internal function needs a prototype in `crecon_impl.h`.
 - CI (`.github/workflows/ci.yml`): Linux gcc/clang × static/shared (plus a pkg-config build),
   installed msgpack-c and libbz2 (no downloads), no bzip2, recon-spec's `check.py` (pinned to
-  a37d51b) against an ASan+UBSan `recon-dump` plus `check_wall2meld.py`, Linux clang ASan+UBSan (leak detection on), Windows MSVC static/shared, Windows MinGW-w64
-  (MSYS2 UCRT64); `fuzz.yml` (libFuzzer) beside it. No macOS (free-plan runners never start).
+  a37d51b) against an ASan+UBSan `recon-dump` plus `check_wall2meld.py`, Linux clang ASan+UBSan (leak detection on), the vcpkg port, Windows MSVC static/shared, Windows
+  MinGW-w64 (MSYS2 UCRT64); `fuzz.yml` (libFuzzer) and `release.yml` (archives) beside it. No macOS
+  (free-plan runners never start).
 - No local CMake on this machine: `pip install cmake` into a venv works; MinGW gcc/clang/ninja are
   in `C:\Tools\mingw64\bin`. ASan does not work with MinGW, so the sanitizer build is Linux only.
 
@@ -168,6 +182,7 @@ rows indexed once instead of rescanning every entry per read. C5 (2.1, additive)
 reader, bzip2, `recon-dump` and recon-spec's conformance check (all 20 fixtures). C6 added the
 meld writer, `recon_wall_to_meld`/`recon_wall2meld` and `recon-wall2meld` (still 2.1, unreleased).
 C7 added the fuzz targets and replay tests, and the name index (fuzzing found the linear
-searches); bzip2 blocks are compressed with a block size fitted to them.
+searches); bzip2 blocks are compressed with a block size fitted to them. C8 added licence
+headers, installed third-party licences, release archives and the vcpkg overlay port.
 
 The work plan for modernising all implementations is in `../PLAN.md`.

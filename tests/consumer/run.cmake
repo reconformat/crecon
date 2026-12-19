@@ -1,3 +1,5 @@
+# Copyright (c) 2026 CAE Tech Limited
+# SPDX-License-Identifier: MIT
 # Installs crecon from its build tree into a scratch prefix, then configures, builds and runs
 # tests/consumer against it with find_package(crecon).
 set(prefix "${CRECON_BUILD_DIR}/consumer-test/prefix")

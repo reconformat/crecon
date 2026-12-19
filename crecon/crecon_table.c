@@ -1,3 +1,10 @@
+/*
+ * Wall tables: signals, aliases, rows, and column reads
+ *
+ * Copyright (c) 2014-2015 CyDesign Limited
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
+ */
 #include "crecon_impl.h"
 
 /* DECLARING */

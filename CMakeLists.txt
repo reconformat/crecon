@@ -1,3 +1,6 @@
+# Copyright (c) 2026 CAE Tech Limited
+# SPDX-License-Identifier: MIT
+
 cmake_minimum_required(VERSION 3.20)
 
 project(crecon
@@ -51,6 +54,9 @@ elseif(CRECON_FETCH_MSGPACK)
     DOWNLOAD_EXTRACT_TIMESTAMP ON)
   FetchContent_MakeAvailable(msgpack-c)
   set(CRECON_MSGPACK_FETCHED ON)
+  # Installed beside crecon, so its licence (Boost Software License 1.0) goes with it
+  install(FILES ${msgpack-c_SOURCE_DIR}/LICENSE_1_0.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/crecon RENAME LICENSE.msgpack-c)
+  install(FILES ${msgpack-c_SOURCE_DIR}/NOTICE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/crecon RENAME NOTICE.msgpack-c)
 else()
   message(FATAL_ERROR "crecon needs msgpack-c 6 or 7 (https://github.com/msgpack/msgpack-c, the C library): install it, point CMAKE_PREFIX_PATH at it, or set CRECON_FETCH_MSGPACK=ON")
 endif()
@@ -236,6 +242,21 @@ if(CRECON_BUILD_TOOLS)
     install(TARGETS ${tool} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   endforeach()
 endif()
+
+# crecon's licence and README, with any third-party licences installed above
+install(FILES LICENSE README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/crecon)
+
+# Release archives (cpack, .github/workflows/release.yml): the installed tree as .tar.gz or .zip
+set(CPACK_PACKAGE_NAME crecon)
+set(CPACK_PACKAGE_VENDOR "CAE Tech Limited")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
+set(CPACK_RESOURCE_FILE_LICENSE ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE)
+if(WIN32)
+  set(CPACK_GENERATOR ZIP)
+else()
+  set(CPACK_GENERATOR TGZ)
+endif()
+include(CPack)
 
 if(CRECON_BUILD_TESTS)
   enable_testing()

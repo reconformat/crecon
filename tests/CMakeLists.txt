@@ -1,3 +1,5 @@
+# Copyright (c) 2026 CAE Tech Limited
+# SPDX-License-Identifier: MIT
 # The tests use only the public API (crecon.h)
 foreach(test apitest str8test metatest transformtest fixturetest meldtest meldwritetest)
   add_executable(${test} ${test}.c)

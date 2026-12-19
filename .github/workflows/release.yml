@@ -1,0 +1,93 @@
+# Copyright (c) 2026 CAE Tech Limited
+# SPDX-License-Identifier: MIT
+
+# Release archives: pushing a tag vX.Y.Z (matching project(VERSION) in CMakeLists.txt) builds,
+# tests and packages crecon for Linux x64 and Windows x64 (MSVC), each static and shared, with
+# recon-dump, recon-wall2meld, the CMake package, crecon.pc and every licence (share/doc/crecon),
+# and creates a draft GitHub release with them and their SHA-256 sums, for a person to check and
+# publish. On a pull request that changes packaging, the archives are built and kept as workflow
+# artifacts only. No macOS: free-plan runners never start (see ci.yml).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - CMakeLists.txt
+      - cmake/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    name: ${{ matrix.os }} ${{ matrix.shared == 'ON' && 'shared' || 'static' }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux-x64, runner: ubuntu-latest, shared: 'OFF', compiler: gcc }
+          - { os: linux-x64, runner: ubuntu-latest, shared: 'ON', compiler: gcc }
+          - { os: windows-x64, runner: windows-latest, shared: 'OFF', compiler: cl }
+          - { os: windows-x64, runner: windows-latest, shared: 'ON', compiler: cl }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: lukka/get-cmake@v4.5.1
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1.13.0
+      - name: Version
+        run: |
+          version=$(sed -n 's/^ *VERSION \([0-9.]*\)$/\1/p' CMakeLists.txt | head -1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "NAME=crecon-$version-${{ matrix.os }}-${{ matrix.shared == 'ON' && 'shared' || 'static' }}" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match project(VERSION $version)"
+            exit 1
+          fi
+      # Release build; tests run against it before it is packaged
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=${{ matrix.compiler }} -DBUILD_SHARED_LIBS=${{ matrix.shared }}
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - run: cpack --config build/CPackConfig.cmake -D CPACK_PACKAGE_FILE_NAME=$NAME -B dist
+      - name: Contents
+        run: |
+          cd dist
+          if [ -f "$NAME.zip" ]; then unzip -l "$NAME.zip"; else tar tzf "$NAME.tar.gz"; fi
+          # Every archive carries crecon's licence and msgpack-c's, and bzip2's (compiled in)
+          for f in LICENSE LICENSE.msgpack-c NOTICE.msgpack-c LICENSE.bzip2; do
+            if [ -f "$NAME.zip" ]; then unzip -l "$NAME.zip" | grep -q "share/doc/crecon/$f$"; else tar tzf "$NAME.tar.gz" | grep -q "share/doc/crecon/$f$"; fi \
+              || { echo "::error::$f missing from $NAME"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: archive
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum crecon-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "crecon ${GITHUB_REF_NAME#v}" --generate-notes crecon-* SHA256SUMS

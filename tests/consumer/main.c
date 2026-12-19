@@ -1,4 +1,9 @@
-/* Builds against the installed crecon, writes a small wall file and reads it back. */
+/*
+ * Builds against the installed crecon, writes a small wall file and reads it back.
+ *
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
+ */
 #include <crecon.h>
 #include <stdio.h>
 

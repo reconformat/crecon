@@ -1,3 +1,10 @@
+/*
+ * Alias transforms: the grammar, aff and inv (CLARIFICATIONS 8)
+ *
+ * Copyright (c) 2014-2015 CyDesign Limited
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
+ */
 #include "crecon_impl.h"
 #include <locale.h>
 #include <math.h>
