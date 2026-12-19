@@ -1,6 +1,9 @@
 /*
  * Transform strings (recon-spec CLARIFICATIONS section 8): the grammar, x*s + o, booleans,
  * integers, writing them, and independence from the C locale's decimal point.
+ *
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
  */
 #include <locale.h>
 #include <math.h>

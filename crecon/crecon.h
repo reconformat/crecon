@@ -3,6 +3,7 @@
  *
  * Copyright 2014 CyDesign Limited
  * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal

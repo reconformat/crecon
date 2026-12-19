@@ -1,3 +1,10 @@
+/*
+ * Wall files: open, create, finalize, flush and close, the header and entries (SPEC.md "Wall Format")
+ *
+ * Copyright (c) 2014-2015 CyDesign Limited
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
+ */
 #include "crecon_impl.h"
 
 #define RECON_WALL_ID "recon:wall:v01"

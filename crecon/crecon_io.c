@@ -1,3 +1,9 @@
+/*
+ * recon_io: reads and writes at absolute offsets, over FILE* (64-bit offsets) or callbacks
+ *
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
+ */
 /* 64-bit file offsets on POSIX (fseeko/ftello) */
 #if !defined(_WIN32)
 #define _FILE_OFFSET_BITS 64

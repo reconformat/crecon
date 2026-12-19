@@ -1,3 +1,10 @@
+/*
+ * Wall objects: field entries written, and read in file order (CLARIFICATIONS 5.2)
+ *
+ * Copyright (c) 2014-2015 CyDesign Limited
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
+ */
 #include "crecon_impl.h"
 
 recon_status recon_wall_object_new(recon_wall* wall, const char* name, recon_wall_object** out) {

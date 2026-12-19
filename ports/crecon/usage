@@ -1,0 +1,9 @@
+crecon provides CMake targets:
+
+  find_package(crecon CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE crecon::crecon)
+
+crecon provides pkg-config modules:
+
+  # C implementation of the recon wall and meld simulation-results formats
+  crecon

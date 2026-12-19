@@ -1,4 +1,10 @@
-/* Internal to crecon: not installed */
+/*
+ * Internal to crecon: not installed
+ *
+ * Copyright (c) 2014-2015 CyDesign Limited
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
+ */
 #ifndef CRECON_IMPL_H
 #define CRECON_IMPL_H
 

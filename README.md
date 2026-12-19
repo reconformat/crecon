@@ -3,7 +3,8 @@ crecon
 
 Web and network friendly simulation data formats, C interface.
 
-Implementation Copyright 2014 CyDesign Limited
+Implementation Copyright (c) 2014-2015 CyDesign Limited and Copyright (c) 2026 CAE Tech Limited,
+MIT licence (see below).
 
 See also:
 * Specification and conformance fixtures: https://github.com/reconformat/recon-spec
@@ -11,6 +12,16 @@ See also:
 * Java interface: https://github.com/reconformat/jrecon
 * TypeScript interface: https://github.com/reconformat/tsrecon
 
+
+## Getting it
+
+- **Release archives** (GitHub releases): Linux x64 and Windows x64 (MSVC), each static or
+  shared, with the headers, the CMake package and `crecon.pc`, msgpack-c, the two tools and every
+  licence. The Linux archives are built on the current Ubuntu LTS runner (its glibc or newer).
+- **vcpkg**: `ports/crecon` is an overlay port (`vcpkg install crecon --overlay-ports=ports`,
+  with msgpack-c and bzip2 from vcpkg); it builds a release by its tag, or this checkout when
+  `CRECON_SOURCE_DIR` is set and kept (`VCPKG_KEEP_ENV_VARS=CRECON_SOURCE_DIR`).
+- **From source**, below.
 
 ## Building
 
@@ -136,8 +147,18 @@ as recon-spec's canonical JSON, which recon-spec's `tools/check.py` compares wit
 
 ## Licence
 
-MIT (`LICENSE`). When bzip2 is compiled into crecon, its licence (BSD-style) is installed as
-`share/doc/crecon/LICENSE.bzip2`. msgpack-c is under the Boost Software License 1.0.
+MIT (`LICENSE`): Copyright (c) 2014-2015 CyDesign Limited (the original crecon) and Copyright
+(c) 2026 CAE Tech Limited (crecon 2). Source files carry `SPDX-License-Identifier: MIT`.
+
+Third-party code, with its licence installed in `share/doc/crecon` beside crecon's own `LICENSE`
+(and so in every release archive):
+
+- [msgpack-c](https://github.com/msgpack/msgpack-c) (the C library), Boost Software License 1.0:
+  a runtime dependency. When crecon downloads and builds it, it is installed alongside crecon
+  with `LICENSE.msgpack-c` and `NOTICE.msgpack-c`; an installed copy carries its own.
+- [bzip2](https://sourceware.org/bzip2/) 1.0.8, a BSD-style licence: when no libbz2 is
+  installed, its library sources are compiled into crecon and its licence is installed as
+  `LICENSE.bzip2`.
 
 crecon 2.0 replaced the 1.x API (`void*` handles, counts given up front); it reads every wall
 1.x wrote.

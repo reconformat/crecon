@@ -1,3 +1,10 @@
+/*
+ * Status and version strings, msgpack helpers, big-endian lengths and the name index
+ *
+ * Copyright (c) 2014-2015 CyDesign Limited
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
+ */
 #include "crecon_impl.h"
 
 const char* recon_status_string(recon_status status) {

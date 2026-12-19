@@ -1,4 +1,9 @@
-/* Shared by the tests: CHECK counts failures and goes on */
+/*
+ * Shared by the tests: CHECK counts failures and goes on
+ *
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
+ */
 #ifndef CRECON_TEST_H
 #define CRECON_TEST_H
 

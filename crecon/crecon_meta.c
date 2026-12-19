@@ -1,3 +1,10 @@
+/*
+ * Metadata: one recon_meta per wall, meld, table, variable and object (SPEC.md, CLARIFICATIONS 4)
+ *
+ * Copyright (c) 2014-2015 CyDesign Limited
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
+ */
 #include "crecon_impl.h"
 
 void recon_meta_init(recon_meta* meta, recon_wall* wall) {

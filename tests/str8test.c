@@ -2,6 +2,9 @@
  * Names of 32-255 bytes are msgpack str 8 (0xd9), which msgpack-c 0.5.6 could neither write nor
  * read. Writes a wall whose table and signal names need str 8, checks the file holds str 8 and
  * reads the values back.
+ *
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
  */
 #include "test.h"
 

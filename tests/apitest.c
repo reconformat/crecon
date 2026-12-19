@@ -2,6 +2,10 @@
  * The crecon 2 API: every value type written and read back, tables, aliases and objects declared
  * without counts, interleaved entries, field entries replacing earlier values, the error codes,
  * walls in memory through recon_io, and a wall large enough to be flushed as it is written.
+ *
+ * Copyright (c) 2014-2015 CyDesign Limited
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
  */
 #include <math.h>
 #include "test.h"
