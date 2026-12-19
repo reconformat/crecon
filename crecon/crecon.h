@@ -21,445 +21,302 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-#ifndef CRECON_H
-#define	CRECON_H
-#include <stdio.h>
-#include <msgpack.h>
-#define RECON_OK 0
-#define RECON_ALREADY_DEFINED -1
-#define RECON_NAME_NOT_UNIQUE -2
-#define RECON_INVALID_NUMBER_SIGNALS -3
-#define RECON_NOT_FOUND -4
-#define RECON_WRITE_ERROR -5
-#define RECON_READ_ERROR -6
-#define RECON_WRONG_FILE_TYPE -7
-#define RECON_DESERIALIZATION_ERROR -8
-#define RECON_SERIALIZATION_ERROR -9
-#define RECON_NOT_FULLY_DEFINED -10
-#define RECON_UNDEFINED -11
-#define RECON_INCOMPLETE_ROW -12
-#define RECON_INCOMPLETE_FIELD -13
-#define RECON_OBJECT_DEFINITION_ERROR -14
-#define RECON_BUFFER_RESIZE_ERROR -15
-#define RECON_SCALAR_FIELD_VALUE -16
-#define RECON_FIELD_DESERIALIZATION_ERROR -17
-/* A definition or metadata added after the header was written */
-#define RECON_ALREADY_FINALIZED -18
-/* A transform string that is not "inv" or "aff(s,o)" (recon-spec CLARIFICATIONS 8.1) */
-#define RECON_INVALID_TRANSFORM -19
-/* A value of another type than the one asked for */
-#define RECON_TYPE_MISMATCH -20
 
-#ifdef	__cplusplus
+/*
+ * crecon 2: reading and writing recon wall files (recon-spec SPEC.md and CLARIFICATIONS.md).
+ *
+ * Every function returns a recon_status: RECON_OK (0) or a negative error code, which
+ * recon_status_string describes. Handles are opaque: a wall owns its tables and objects, and
+ * everything it hands out (names, metadata, values) stays valid until recon_wall_close.
+ *
+ * Writing has two stages, as in the other implementations: declare tables, signals, aliases,
+ * objects and metadata; then write rows and field entries. The first row or field entry (or
+ * recon_wall_finalize) writes the header, after which nothing more can be declared.
+ *
+ *     recon_wall* wall;
+ *     recon_wall_table* table;
+ *     recon_wall_create("run.wll", &wall);
+ *     recon_wall_add_table(wall, "run", &table);
+ *     recon_wall_table_add_signal(table, "time");
+ *     recon_wall_table_add_signal(table, "x");
+ *     recon_wall_table_add_alias(table, "x_mm", "x", "aff(1000,0)");
+ *     double row[2] = {0.0, 1.5};
+ *     recon_wall_table_write_row_double(table, row, 2);
+ *     recon_wall_close(wall);
+ *
+ * Reading:
+ *
+ *     recon_wall_open("run.wll", &wall);
+ *     recon_wall_find_table(wall, "run", &table);
+ *     size_t n;
+ *     recon_wall_table_n_rows(table, &n);
+ *     double* x_mm = malloc(n * sizeof(double));
+ *     recon_wall_table_read_double(table, "x_mm", x_mm, n, &n);
+ */
+#ifndef CRECON_H
+#define CRECON_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <msgpack.h>
+#include "crecon_export.h"
+
+#define CRECON_VERSION_MAJOR 2
+#define CRECON_VERSION_MINOR 0
+#define CRECON_VERSION_PATCH 0
+
+#ifdef __cplusplus
 extern "C" {
 #endif
-    typedef unsigned char recon_booleantype;
 
-#define RECON_FALSE 0
-#define RECON_TRUE 1
-    typedef int recon_status;
-    typedef void* recon_wall;
-    typedef void* recon_wall_table;
-    typedef void* recon_wall_object;
-    typedef void* recon_wall_signal_pointer;
-    typedef void* recon_wall_object_field;
-    typedef void* recon_wall_object_mobj;
-    typedef void* recon_wall_object_field_element;
+    typedef enum {
+        RECON_OK = 0,
+        /* Already declared: a second declaration of the same thing */
+        RECON_ALREADY_DEFINED = -1,
+        /* A name used twice where names must be unique (CLARIFICATIONS 4) */
+        RECON_NAME_NOT_UNIQUE = -2,
+        RECON_NOT_FOUND = -4,
+        RECON_WRITE_ERROR = -5,
+        RECON_READ_ERROR = -6,
+        /* Not a recon wall file */
+        RECON_WRONG_FILE_TYPE = -7,
+        /* The file's msgpack data is not what the format requires */
+        RECON_DESERIALIZATION_ERROR = -8,
+        RECON_SERIALIZATION_ERROR = -9,
+        /* A row with the wrong number of values, or an entry not ended */
+        RECON_INCOMPLETE_ROW = -12,
+        /* A field entry with no fields, or not started */
+        RECON_INCOMPLETE_FIELD = -13,
+        RECON_OUT_OF_MEMORY = -15,
+        /* A declaration after the header was written */
+        RECON_ALREADY_FINALIZED = -18,
+        /* A transform that is not "inv" or "aff(s,o)" (CLARIFICATIONS 8.1) */
+        RECON_INVALID_TRANSFORM = -19,
+        /* A value of another type than the one asked for */
+        RECON_TYPE_MISMATCH = -20,
+        /* An argument that is NULL, negative or otherwise invalid */
+        RECON_INVALID_ARGUMENT = -21,
+        /* The caller's array is too small; the size needed is given back */
+        RECON_BUFFER_TOO_SMALL = -22,
+        /* Reading from a wall being written, or writing to one being read */
+        RECON_WRONG_MODE = -23
+    } recon_status;
 
-    /**
-     * Open an existing Wall file for reading. A file that ends part way through an entry, or
-     * whose last entries cannot be decoded, still opens: its rows stop at the last complete
-     * entry (see recon_wall_is_truncated).
-     * @param File name
-     * @param Pointer to Wall object
-     * @return Status
-     */
-    recon_status recon_wall_open(const char*, recon_wall*);
+    /* A description of a status, such as "not found" */
+    CRECON_API const char* recon_status_string(recon_status status);
+    /* The library's version, such as "2.0.0" */
+    CRECON_API const char* recon_version_string(void);
 
-    /**
-     * Create a new Wall file
-     * @param File name
-     * @param Number of tables
-     * @param Number of objects
-     * @param Pointer to Wall object
-     * @return Status
-     */
-    recon_status recon_wall_create(const char*, int, int, recon_wall*);
-
-    /**
-     * Close a Wall file, flushing it first, and free everything belonging to it. The wall is
-     * freed even when flushing fails.
-     * @param The Wall object
-     * @return Status
-     */
-    recon_status recon_wall_close(recon_wall);
-
-    /**
-     * Finalize a Wall file (write header). Tables, signals, aliases, objects and metadata can
-     * only be added before this; the first row or field entry finalizes the file.
-     * @param The Wall object
-     * @return Status
-     */
-    recon_status recon_wall_finalize(recon_wall);
-
-    /**
-     * Flush data to file, finalizing first if necessary
-     * @param The Wall object
-     * @return Status
-     */
-    recon_status recon_wall_flush(recon_wall);
-
-    /**
-     * Whether a wall opened for reading ended part way through an entry (CLARIFICATIONS 9.1),
-     * or had an entry that could not be decoded (9.2); reading stops before it. Reads the
-     * entries if they have not been read yet.
-     * @param The Wall object
-     * @param Set to RECON_TRUE if the file was truncated or corrupt
-     * @param Set to RECON_TRUE if an entry could not be decoded; may be NULL
-     * @return Status
-     */
-    recon_status recon_wall_is_truncated(recon_wall, recon_booleantype*, recon_booleantype*);
-
-    // METADATA
-    //
-    // Metadata maps keys to values: numbers, strings, booleans or any msgpack value built
-    // with a recon_wall_object_mobj (for nested maps and arrays). It belongs to the file, a
-    // table, a variable (signal or alias) of a table, or an object, and is written in the
-    // header, so it must be added before the file is finalized. A key can be added once.
-    // The mobj passed to the _object variants is copied: the caller still frees it.
-
-    recon_status recon_wall_add_meta_double(recon_wall, const char*, double);
-    recon_status recon_wall_add_meta_int(recon_wall, const char*, int);
-    recon_status recon_wall_add_meta_string(recon_wall, const char*, const char*);
-    recon_status recon_wall_add_meta_boolean(recon_wall, const char*, recon_booleantype);
-    recon_status recon_wall_add_meta_object(recon_wall, const char*, recon_wall_object_mobj);
-
-    recon_status recon_wall_table_add_meta_double(recon_wall_table, const char*, double);
-    recon_status recon_wall_table_add_meta_int(recon_wall_table, const char*, int);
-    recon_status recon_wall_table_add_meta_string(recon_wall_table, const char*, const char*);
-    recon_status recon_wall_table_add_meta_boolean(recon_wall_table, const char*, recon_booleantype);
-    recon_status recon_wall_table_add_meta_object(recon_wall_table, const char*, recon_wall_object_mobj);
-
-    /* The second argument names a signal or alias already added to the table */
-    recon_status recon_wall_table_add_variable_meta_double(recon_wall_table, const char*, const char*, double);
-    recon_status recon_wall_table_add_variable_meta_int(recon_wall_table, const char*, const char*, int);
-    recon_status recon_wall_table_add_variable_meta_string(recon_wall_table, const char*, const char*, const char*);
-    recon_status recon_wall_table_add_variable_meta_boolean(recon_wall_table, const char*, const char*, recon_booleantype);
-    recon_status recon_wall_table_add_variable_meta_object(recon_wall_table, const char*, const char*, recon_wall_object_mobj);
-
-    recon_status recon_wall_object_add_meta_double(recon_wall_object, const char*, double);
-    recon_status recon_wall_object_add_meta_int(recon_wall_object, const char*, int);
-    recon_status recon_wall_object_add_meta_string(recon_wall_object, const char*, const char*);
-    recon_status recon_wall_object_add_meta_boolean(recon_wall_object, const char*, recon_booleantype);
-    recon_status recon_wall_object_add_meta_object(recon_wall_object, const char*, recon_wall_object_mobj);
+    typedef struct recon_wall recon_wall;
+    typedef struct recon_wall_table recon_wall_table;
+    typedef struct recon_wall_object recon_wall_object;
+    typedef struct recon_meta recon_meta;
+    typedef struct recon_packed recon_packed;
 
     /*
-     * Reading metadata, from a wall opened with recon_wall_open (RECON_UNDEFINED otherwise).
-     * Each gives a msgpack map, empty when there is none; it stays valid until the wall is
-     * closed. Look values up with the recon_meta_find functions.
+     * Where a wall is read from or written to, for callers with their own storage (memory,
+     * network, archive). Offsets are absolute. A wall reads and writes from one thread at a time.
      */
-    recon_status recon_wall_get_meta(recon_wall, msgpack_object*);
-    recon_status recon_wall_table_get_meta(recon_wall_table, msgpack_object*);
-    recon_status recon_wall_table_get_variable_meta(recon_wall_table, const char*, msgpack_object*);
-    recon_status recon_wall_object_get_meta(recon_wall_object, msgpack_object*);
+    typedef struct {
+        void* context;
+        /* Reads up to size bytes at offset into buffer: the number read, fewer only at the end
+         * of the data, or -1 on error. Needed for reading. */
+        int64_t (*read_at)(void* context, uint64_t offset, void* buffer, size_t size);
+        /* Writes size bytes at offset: 0, or -1 on error. Needed for writing. */
+        int (*write_at)(void* context, uint64_t offset, const void* buffer, size_t size);
+        /* Called once by recon_wall_close, after the last write; may be NULL. 0, or -1 on error. */
+        int (*close)(void* context);
+    } recon_io;
 
-    /* The value of a key in a metadata map: RECON_NOT_FOUND if absent */
-    recon_status recon_meta_find(const msgpack_object*, const char*, msgpack_object*);
-    /* An integer or floating-point value as a double; RECON_TYPE_MISMATCH for other types */
-    recon_status recon_meta_find_double(const msgpack_object*, const char*, double*);
-    /* An integer value that fits an int; RECON_TYPE_MISMATCH otherwise */
-    recon_status recon_meta_find_int(const msgpack_object*, const char*, int*);
-    /* A string value: its bytes (not NUL-terminated) and length; RECON_TYPE_MISMATCH otherwise */
-    recon_status recon_meta_find_string(const msgpack_object*, const char*, const char**, size_t*);
-    recon_status recon_meta_find_boolean(const msgpack_object*, const char*, recon_booleantype*);
+    /* WALLS */
 
-    // TABLE FUNCTIONS
+    /* Opens a wall file for reading */
+    CRECON_API recon_status recon_wall_open(const char* path, recon_wall** wall);
+    /* Opens a wall for reading through callbacks. The io is copied; its close is called by
+     * recon_wall_close, or here if opening fails. */
+    CRECON_API recon_status recon_wall_open_io(const recon_io* io, recon_wall** wall);
+    /* Creates (or replaces) a wall file for writing */
+    CRECON_API recon_status recon_wall_create(const char* path, recon_wall** wall);
+    /* Creates a wall written through callbacks, from offset 0. The io is copied; its close is
+     * called by recon_wall_close. */
+    CRECON_API recon_status recon_wall_create_io(const recon_io* io, recon_wall** wall);
+    /* Writes the header; done by the first row or field entry if not called */
+    CRECON_API recon_status recon_wall_finalize(recon_wall* wall);
+    /* Writes the complete entries written so far (finalizing first) */
+    CRECON_API recon_status recon_wall_flush(recon_wall* wall);
+    /* Flushes, closes and frees the wall; it is freed even when flushing fails. A row or field
+     * entry not ended is dropped (RECON_INCOMPLETE_ROW or _FIELD). NULL is allowed. */
+    CRECON_API recon_status recon_wall_close(recon_wall* wall);
 
-    /**
-     * Add a new table to the Wall file
-     * @param The Wall object
-     * @param Name
-     * @param Number of signals
-     * @param Number of aliases
-     * @param Pointer to returned table object
-     * @return Status
-     */
-    recon_status recon_wall_add_table(recon_wall, const char*, int, int, recon_wall_table*);
+    /* Whether a wall being read ended part way through an entry (CLARIFICATIONS 9.1), or had an
+     * entry that could not be decoded (9.2); reading stops before it. corrupt may be NULL. */
+    CRECON_API recon_status recon_wall_is_truncated(recon_wall* wall, bool* truncated, bool* corrupt);
 
-    /**
-     * Get the number of tables in the Wall file
-     * @param The Wall object
-     * @param Pointer to number of tables
-     * @return Status
-     */
-    recon_status recon_wall_n_tables(recon_wall, int*);
+    /* The file's metadata */
+    CRECON_API recon_status recon_wall_meta(recon_wall* wall, recon_meta** meta);
 
-    /**
-     * Fetch a table by index
-     * @param The Wall object
-     * @param Table index
-     * @param Pointer to returned table
-     * @return Status
-     */
-    recon_status recon_wall_get_table(recon_wall, int, recon_wall_table*);
+    /* TABLES */
 
-    /**
-     * Find a table by name
-     * @param The Wall object
-     * @param Table name
-     * @param Pointer to returned table
-     * @return Status
-     */
-    recon_status recon_wall_find_table(recon_wall, const char*, recon_wall_table*);
+    /* Adds a table (tables and objects share one namespace) */
+    CRECON_API recon_status recon_wall_add_table(recon_wall* wall, const char* name, recon_wall_table** table);
+    CRECON_API recon_status recon_wall_n_tables(recon_wall* wall, size_t* n);
+    CRECON_API recon_status recon_wall_get_table(recon_wall* wall, size_t index, recon_wall_table** table);
+    CRECON_API recon_status recon_wall_find_table(recon_wall* wall, const char* name, recon_wall_table** table);
+    CRECON_API recon_status recon_wall_table_name(recon_wall_table* table, const char** name);
+    CRECON_API recon_status recon_wall_table_meta(recon_wall_table* table, recon_meta** meta);
 
-    /**
-     * Find the first table containing the named signal
-     * @param The Wall object
-     * @param Signal name
-     * @param Pointer to returned table
-     * @return Status
-     */
-    recon_status recon_wall_find_table_for_signal(recon_wall, const char*, recon_wall_table*);
+    /* Signals are the table's columns, in order; aliases are other names for signals, with an
+     * optional transform: NULL or "" for none, "inv", or "aff(s,o)" (see recon_transform_*).
+     * Signals and aliases share one namespace; an alias's base must be a signal. */
+    CRECON_API recon_status recon_wall_table_add_signal(recon_wall_table* table, const char* name);
+    CRECON_API recon_status recon_wall_table_add_alias(recon_wall_table* table, const char* name, const char* signal, const char* transform);
+    CRECON_API recon_status recon_wall_table_n_signals(recon_wall_table* table, size_t* n);
+    CRECON_API recon_status recon_wall_table_n_aliases(recon_wall_table* table, size_t* n);
+    CRECON_API recon_status recon_wall_table_signal_name(recon_wall_table* table, size_t index, const char** name);
+    /* An alias's name, base signal and transform (NULL when none) */
+    CRECON_API recon_status recon_wall_table_alias(recon_wall_table* table, size_t index, const char** name, const char** signal, const char** transform);
+    /* The metadata of a signal or alias */
+    CRECON_API recon_status recon_wall_table_variable_meta(recon_wall_table* table, const char* variable, recon_meta** meta);
 
-    /**
-     * Add a signal to the table
-     * @param The Table object
-     * @param Signal name
-     * @return Status
-     */
-    recon_status recon_wall_table_add_signal(recon_wall_table, const char*);
-
-    /**
-     * Add an aliased signal
-     * @param The Table object
-     * @param Alias name
-     * @param Name of the signal it is an alias of (not another alias)
-     * @param The transform, see recon_transform_xxx functions; NULL or "" for none
-     * @return Status: RECON_INVALID_TRANSFORM if the transform is not valid
-     */
-    recon_status recon_wall_table_add_alias(recon_wall_table, const char*, const char*, const char*);
-
-    /**
-     * Find a signal by name
-     * @param The Table object
-     * @param Signal name
-     * @param Index of the signal
-     * @return Status
-     */
-    recon_status recon_wall_table_find_signal(recon_wall_table, const char*, int*);
-
-    /**
-     * Get an alias's name by index
-     * @param The Table object
-     * @param Alias index
-     * @param Pointer to the name, owned by the table
-     * @return Status
-     */
-    recon_status recon_wall_table_get_alias(recon_wall_table, int, char**);
-    /**
-     * Get a signal's name by index
-     * @param The Table object
-     * @param Signal index
-     * @param Pointer to the name, owned by the table
-     * @return Status
-     */
-    recon_status recon_wall_table_get_signal(recon_wall_table, int, char**);
-    /**
-     * The number of signals and aliases in the table
-     * @param The Table object
-     * @param Number of signals
-     * @param Number of aliases
-     * @return Status
-     */
-    recon_status recon_wall_table_n_signals(recon_wall_table, int*, int*);
-
-    /**
-     * The number of rows of the table in the file
-     * @param The Table object
-     * @param Number of rows
-     * @return Status
-     */
-    recon_status recon_wall_table_count_rows(recon_wall_table, int*);
-
-    /*
-     * Read a signal or alias: one value per row into the caller's array, which must hold
-     * recon_wall_table_count_rows values. An alias's transform is applied (CLARIFICATIONS 8.2);
-     * RECON_INVALID_TRANSFORM if it cannot be parsed.
+    /* WRITING ROWS
      *
-     * Conversions: _double reads numbers (booleans as 0/1, anything else as NaN); _int reads
-     * integers (booleans as 0/1, floating-point values rounded, anything else as 0), and an
-     * affine alias is computed in double precision and rounded; _boolean reads booleans
-     * (numbers are true when non-zero, anything else false); _object gives the msgpack values,
-     * valid until the wall is closed (a transformed value is a new scalar).
+     * A row is a value per signal, in order: begin, one write_* per signal, end. A row is
+     * written whole or not at all. A table's rows and other entries can be interleaved, but one
+     * entry at a time. The write_row_* functions write a whole row of one type.
      */
-    recon_status recon_wall_table_get_signal_double(recon_wall_table, const char*, double*);
-    recon_status recon_wall_table_get_signal_int(recon_wall_table, const char*, int*);
-    recon_status recon_wall_table_get_signal_boolean(recon_wall_table, const char*, recon_booleantype*);
-    recon_status recon_wall_table_get_signal_object(recon_wall_table, const char*, msgpack_object*);
-    /* The previous name of recon_wall_table_get_signal_int */
-    recon_status recon_wall_table_get_signal_integer(recon_wall_table, const char*, int*);
+    CRECON_API recon_status recon_wall_table_begin_row(recon_wall_table* table);
+    CRECON_API recon_status recon_wall_table_write_double(recon_wall_table* table, double value);
+    /* Written as msgpack float 32 */
+    CRECON_API recon_status recon_wall_table_write_float(recon_wall_table* table, float value);
+    CRECON_API recon_status recon_wall_table_write_int64(recon_wall_table* table, int64_t value);
+    CRECON_API recon_status recon_wall_table_write_uint64(recon_wall_table* table, uint64_t value);
+    CRECON_API recon_status recon_wall_table_write_bool(recon_wall_table* table, bool value);
+    CRECON_API recon_status recon_wall_table_write_string(recon_wall_table* table, const char* value);
+    CRECON_API recon_status recon_wall_table_write_nil(recon_wall_table* table);
+    /* Any msgpack value, such as an array or map (see recon_packed) */
+    CRECON_API recon_status recon_wall_table_write_value(recon_wall_table* table, const msgpack_object* value);
+    CRECON_API recon_status recon_wall_table_end_row(recon_wall_table* table);
+    /* Abandons the row being written */
+    CRECON_API recon_status recon_wall_table_cancel_row(recon_wall_table* table);
+    CRECON_API recon_status recon_wall_table_write_row_double(recon_wall_table* table, const double* values, size_t n);
+    CRECON_API recon_status recon_wall_table_write_row_float(recon_wall_table* table, const float* values, size_t n);
+    CRECON_API recon_status recon_wall_table_write_row_int64(recon_wall_table* table, const int64_t* values, size_t n);
 
-    // ROW FUNCTIONS
-
-    /**
-     * Start writing a new row, finalizing the file first if necessary
-     * @param The table to be written to
-     */
-    recon_status recon_wall_table_start_row(recon_wall_table);
-
-    /**
-     * Append a double to the current row
-     * @param The table to be written to
-     * @param The value to be written
-     */
-    recon_status recon_wall_table_row_add_double(recon_wall_table, double);
-
-    /**
-     * Append an int to the current row
-     * @param The table to be written to
-     * @param The value to be written
-     */
-    recon_status recon_wall_table_row_add_int(recon_wall_table, int);
-
-    /**
-     * Append a string to the current row
-     * @param The table to be written to
-     * @param The value to be written
-     */
-    recon_status recon_wall_table_row_add_string(recon_wall_table, const char*);
-
-    /**
-     * Append a double array to the current row
-     * @param The table to be written to
-     * @param The value to be written
-     * @param The number of values in the array
-     */
-    recon_status recon_wall_table_row_add_double_array(recon_wall_table, const double*, int);
-
-    /**
-     * Append an int array to the current row
-     * @param The table to be written to
-     * @param The value to be written
-     * @param The number of values in the array
-     */
-    recon_status recon_wall_table_row_add_int_array(recon_wall_table, const int*, int);
-
-    /**
-     * Append a string array to the current row
-     * @param The table to be written to
-     * @param The value to be written
-     * @param The number of values in the array
-     */
-    recon_status recon_wall_table_row_add_string_array(recon_wall_table, const char* const*, int);
-
-    /**
-     * Close the current row
-     * @param The table to be written to
-     */
-    recon_status recon_wall_table_end_row(recon_wall_table);
-
-    // OBJECT FUNCTIONS
-
-    /**
-     * Add an object to the Wall file
-     * @param The Wall object
-     * @param Object name (tables and objects share one namespace)
-     * @param Pointer to returned object
-     * @return Status
-     */
-    recon_status recon_wall_add_object(recon_wall, const char*, recon_wall_object*);
-    /**
-     * The number of objects
-     * @param The Wall object
-     * @param Number of objects
-     * @return Status
-     */
-    recon_status recon_wall_n_objects(recon_wall, int*);
-    recon_status recon_wall_get_object(recon_wall, int, recon_wall_object*);
-    recon_status recon_wall_find_object(recon_wall, const char*, recon_wall_object*);
-
-    /*
-     * Writing a field entry: start, add one or more fields, end. The first entry finalizes the
-     * file. The mobj passed to add_field_object is copied: the caller still frees it.
-     */
-    recon_status recon_wall_start_field_entry(recon_wall_object obj);
-    recon_status recon_wall_object_add_field_string(recon_wall_object, const char*, const char*);
-    recon_status recon_wall_object_add_field_double(recon_wall_object, const char*, double);
-    recon_status recon_wall_object_add_field_int(recon_wall_object, const char*, int);
-    recon_status recon_wall_object_add_field_boolean(recon_wall_object, const char*, recon_booleantype);
-    recon_status recon_wall_object_add_field_object(recon_wall_object, const char*, recon_wall_object_mobj);
-    recon_status recon_wall_end_field_entry(recon_wall_object obj);
-
-
-    recon_status recon_wall_table_find_row_index(recon_wall_table tab, int tableIndex, int *bufferIndex);
-    /* The nth row of the table: one value per signal, converted as for get_signal_* */
-    recon_status recon_wall_table_get_row_double(recon_wall_table tab, int n, double *out);
-    recon_status recon_wall_table_get_row_integer(recon_wall_table tab, int n, int *out);
-    recon_status recon_wall_table_get_row_boolean(recon_wall_table tab, int n, recon_booleantype *out);
-    recon_status recon_wall_table_get_row_object(recon_wall_table tab, int n, msgpack_object* out);
-
-    /* Helper methods for generation of object field entries in msgpack object form. Used
-     * in conjunction with direct calls to msgpack_pack functions.
-     * Example form (for existing recon_wall_objet obj):
+    /* READING COLUMNS AND ROWS
      *
-     * recon_wall_object_mobj m_obj;
-     * msgpack_packer *packer;
-     * recon_wall_object_new_mobj(&m_obj);
-     * recon_wall_object_get_mobj_packer(m_obj, &packer);
-     * msgpack_pack_map(packer, ...);
-     * msgpack_pack_str(packer, ...);
-     * ....
-     * recon_wall_object_finish_mobj(m_obj);
-     * recon_wall_object_add_field_object(obj, "name", m_obj);
-     * recon_wall_object_free_mobj(m_obj);
+     * A column is a signal's or alias's value in every row, an alias's transform applied
+     * (CLARIFICATIONS 8.2; RECON_INVALID_TRANSFORM if it cannot be parsed). It is read into the
+     * caller's array of capacity values; *n is set to the number of rows, and if that is more
+     * than capacity, nothing is read and RECON_BUFFER_TOO_SMALL is returned.
      *
+     * Conversions: _double and _float read numbers, booleans as 0/1 and anything else as NaN;
+     * _int64 reads integers (out-of-range unsigned values saturate), booleans as 0/1,
+     * floating-point values rounded, and anything else as 0 (an affine alias is computed in
+     * double precision, then rounded); _bool reads booleans, numbers as non-zero, anything else
+     * as false; _value gives the msgpack values (a transformed number is a new scalar).
+     * recon_wall_table_column_type says which conversion loses nothing.
      */
-    recon_status recon_wall_object_new_mobj(recon_wall_object_mobj *mobj);
-    recon_status recon_wall_object_finish_mobj(recon_wall_object_mobj mobj);
-    recon_status recon_wall_object_free_mobj(recon_wall_object_mobj mobj);
-    /* An mobj that refers to a value without copying it (the value must outlive the mobj) */
-    recon_status recon_wall_object_new_mobj_from_file(recon_wall_object_mobj *mobj, const msgpack_object *obj_in);
-    recon_status recon_wall_object_get_mobj_packer(recon_wall_object_mobj mobj, msgpack_packer **pack);
-    recon_status recon_wall_object_get_mobj_buffer(recon_wall_object_mobj mobj, msgpack_sbuffer **buff);
-    recon_status recon_wall_object_get_mobj_data(recon_wall_object_mobj mobj, msgpack_object **data);
-    recon_status recon_wall_object_print_mobj(recon_wall_object_mobj mobj);
+    CRECON_API recon_status recon_wall_table_n_rows(recon_wall_table* table, size_t* n);
+    CRECON_API recon_status recon_wall_table_read_double(recon_wall_table* table, const char* variable, double* values, size_t capacity, size_t* n);
+    CRECON_API recon_status recon_wall_table_read_float(recon_wall_table* table, const char* variable, float* values, size_t capacity, size_t* n);
+    CRECON_API recon_status recon_wall_table_read_int64(recon_wall_table* table, const char* variable, int64_t* values, size_t capacity, size_t* n);
+    CRECON_API recon_status recon_wall_table_read_bool(recon_wall_table* table, const char* variable, bool* values, size_t capacity, size_t* n);
+    CRECON_API recon_status recon_wall_table_read_value(recon_wall_table* table, const char* variable, msgpack_object* values, size_t capacity, size_t* n);
+    /* One row: a value per signal (no aliases), into an array of capacity values */
+    CRECON_API recon_status recon_wall_table_read_row_double(recon_wall_table* table, size_t row, double* values, size_t capacity);
+    CRECON_API recon_status recon_wall_table_read_row_value(recon_wall_table* table, size_t row, msgpack_object* values, size_t capacity);
 
-    /* Methods for processing individual object fields and their elements, on a wall opened for
-     * reading. recon_wall_object_get_fields applies the object's field entries in file order
-     * (a later value replaces an earlier one, CLARIFICATIONS 5.1.5). A string field's value is
-     * a NUL-terminated char*; any other is a recon_wall_object_mobj. Both are owned by the
-     * object. */
-    recon_status recon_wall_object_get_fields(recon_wall_object obj);
-    recon_status recon_wall_object_find_field(recon_wall_object obj, const char* name, int* out);
-    recon_status recon_wall_object_get_field(recon_wall_object obj, int index, recon_wall_object_field *out);
-    recon_status recon_wall_object_get_n_fields(recon_wall_object obj, int *n);
-    recon_status recon_wall_object_get_field_name(recon_wall_object_field field, char **name);
-    recon_status recon_wall_object_extract_field_value_element(recon_wall_object_field_element elem, char **name, char ***values, int *no_values);
-    recon_status recon_wall_object_get_field_value_n_elements(recon_wall_object_field field, int *n);
-    recon_status recon_wall_object_get_field_value_element(recon_wall_object_field field, int i, recon_wall_object_field_element *elem);
-    recon_status recon_wall_object_find_field_value_element(recon_wall_object_field field, const char *name, recon_wall_object_field_element *elem);
-    recon_status recon_wall_object_parse_field_value_elements(recon_wall_object_field field);
-    recon_status recon_wall_object_get_field_value(recon_wall_object_field field, void **value);
-    recon_status recon_wall_object_get_field_ischar(recon_wall_object_field field, recon_booleantype *ischar);
-    // TRANSFORMATIONS
-    //
-    // A transform is a string: "inv" or "aff(scale,offset)" meaning x*scale + offset
-    // (CLARIFICATIONS section 8). The create functions allocate it: free() it after use.
+    typedef enum {
+        RECON_COLUMN_EMPTY,   /* no rows */
+        RECON_COLUMN_BOOL,    /* all booleans */
+        RECON_COLUMN_INT64,   /* all integers that fit int64 */
+        RECON_COLUMN_DOUBLE,  /* all numbers (integers that a double holds exactly, or floats) */
+        RECON_COLUMN_MIXED    /* anything else: read values */
+    } recon_column_type;
+    /* The type of a column's values, after its transform */
+    CRECON_API recon_status recon_wall_table_column_type(recon_wall_table* table, const char* variable, recon_column_type* type);
 
-    /* No transform: sets the string to NULL */
-    recon_status recon_transform_create_none(char**);
-    recon_status recon_transform_create_inverse(char**);
-    /* aff(scale,offset), or no transform for (1,0); RECON_INVALID_TRANSFORM if not finite */
-    recon_status recon_transform_create_affine(char**, double, double);
-    /* NULL or "" is no transform; an invalid transform gives the value unchanged and
-     * RECON_INVALID_TRANSFORM */
-    recon_status recon_transform_apply_double(const char*, double, double*);
-    /* An affine transform of an integer is computed in double precision and rounded */
-    recon_status recon_transform_apply_int(const char*, int, int*);
-    recon_status recon_transform_apply_boolean(const char*, recon_booleantype, recon_booleantype*);
+    /* OBJECTS
+     *
+     * An object's fields are written as field entries: begin, one or more write_field_*, end.
+     * Reading applies the entries in file order: a later value of a field replaces an earlier
+     * one (CLARIFICATIONS 5.1.5).
+     */
+    CRECON_API recon_status recon_wall_add_object(recon_wall* wall, const char* name, recon_wall_object** object);
+    CRECON_API recon_status recon_wall_n_objects(recon_wall* wall, size_t* n);
+    CRECON_API recon_status recon_wall_get_object(recon_wall* wall, size_t index, recon_wall_object** object);
+    CRECON_API recon_status recon_wall_find_object(recon_wall* wall, const char* name, recon_wall_object** object);
+    CRECON_API recon_status recon_wall_object_name(recon_wall_object* object, const char** name);
+    CRECON_API recon_status recon_wall_object_meta(recon_wall_object* object, recon_meta** meta);
 
-#ifdef	__cplusplus
+    CRECON_API recon_status recon_wall_object_begin_fields(recon_wall_object* object);
+    CRECON_API recon_status recon_wall_object_write_double(recon_wall_object* object, const char* field, double value);
+    CRECON_API recon_status recon_wall_object_write_int64(recon_wall_object* object, const char* field, int64_t value);
+    CRECON_API recon_status recon_wall_object_write_bool(recon_wall_object* object, const char* field, bool value);
+    CRECON_API recon_status recon_wall_object_write_string(recon_wall_object* object, const char* field, const char* value);
+    CRECON_API recon_status recon_wall_object_write_value(recon_wall_object* object, const char* field, const msgpack_object* value);
+    CRECON_API recon_status recon_wall_object_end_fields(recon_wall_object* object);
+    CRECON_API recon_status recon_wall_object_cancel_fields(recon_wall_object* object);
+
+    CRECON_API recon_status recon_wall_object_n_fields(recon_wall_object* object, size_t* n);
+    CRECON_API recon_status recon_wall_object_field(recon_wall_object* object, size_t index, const char** name, msgpack_object* value);
+    CRECON_API recon_status recon_wall_object_find_field(recon_wall_object* object, const char* name, msgpack_object* value);
+
+    /* METADATA
+     *
+     * Metadata maps keys to values. Each wall, table, variable and object has one; while writing
+     * it can be added to until the header is written (a key once), while reading it can be read.
+     */
+    CRECON_API recon_status recon_meta_set_double(recon_meta* meta, const char* key, double value);
+    CRECON_API recon_status recon_meta_set_int64(recon_meta* meta, const char* key, int64_t value);
+    CRECON_API recon_status recon_meta_set_bool(recon_meta* meta, const char* key, bool value);
+    CRECON_API recon_status recon_meta_set_string(recon_meta* meta, const char* key, const char* value);
+    CRECON_API recon_status recon_meta_set_value(recon_meta* meta, const char* key, const msgpack_object* value);
+
+    CRECON_API recon_status recon_meta_n_keys(recon_meta* meta, size_t* n);
+    /* The index-th key (its bytes, not NUL-terminated) and value */
+    CRECON_API recon_status recon_meta_entry(recon_meta* meta, size_t index, const char** key, size_t* key_length, msgpack_object* value);
+    /* RECON_NOT_FOUND if absent, RECON_TYPE_MISMATCH if of another type. Strings are their
+     * bytes (not NUL-terminated) and length. A double is read from any number. */
+    CRECON_API recon_status recon_meta_get_value(recon_meta* meta, const char* key, msgpack_object* value);
+    CRECON_API recon_status recon_meta_get_double(recon_meta* meta, const char* key, double* value);
+    CRECON_API recon_status recon_meta_get_int64(recon_meta* meta, const char* key, int64_t* value);
+    CRECON_API recon_status recon_meta_get_bool(recon_meta* meta, const char* key, bool* value);
+    CRECON_API recon_status recon_meta_get_string(recon_meta* meta, const char* key, const char** value, size_t* length);
+
+    /* PACKED VALUES: building a msgpack value (a map, an array, ...) with msgpack-c's packer
+     *
+     *     recon_packed* p;
+     *     msgpack_packer* pk;
+     *     const msgpack_object* value;
+     *     recon_packed_new(&p);
+     *     recon_packed_packer(p, &pk);
+     *     msgpack_pack_array(pk, 2); msgpack_pack_int(pk, 1); msgpack_pack_int(pk, 2);
+     *     recon_packed_value(p, &value);
+     *     recon_meta_set_value(meta, "pair", value);   // copied
+     *     recon_packed_free(p);
+     */
+    CRECON_API recon_status recon_packed_new(recon_packed** packed);
+    CRECON_API recon_status recon_packed_packer(recon_packed* packed, msgpack_packer** packer);
+    /* The value packed: exactly one, else RECON_SERIALIZATION_ERROR. Valid until freed. */
+    CRECON_API recon_status recon_packed_value(recon_packed* packed, const msgpack_object** value);
+    CRECON_API void recon_packed_free(recon_packed* packed);
+
+    /* TRANSFORMS (CLARIFICATIONS section 8): "inv", or "aff(scale,offset)" meaning x*scale + offset */
+
+    /* Writes "aff(scale,offset)" into buffer, numbers in their shortest exact form and
+     * independent of the locale (64 bytes is always enough); RECON_INVALID_TRANSFORM if either
+     * is not finite */
+    CRECON_API recon_status recon_transform_affine(double scale, double offset, char* buffer, size_t size);
+    /* Whether a transform is valid: RECON_OK or RECON_INVALID_TRANSFORM (NULL and "" are valid) */
+    CRECON_API recon_status recon_transform_check(const char* transform);
+    /* Applies a transform; an invalid one leaves the value and returns RECON_INVALID_TRANSFORM */
+    CRECON_API recon_status recon_transform_apply_double(const char* transform, double in, double* out);
+    CRECON_API recon_status recon_transform_apply_bool(const char* transform, bool in, bool* out);
+
+#ifdef __cplusplus
 }
 #endif
 
-#endif	/* CRECON_H */
+#endif /* CRECON_H */

@@ -33,7 +33,7 @@ Without presets: `cmake -S . -B build && cmake --build build && ctest --test-dir
 Once installed, use it from CMake:
 
 ```cmake
-find_package(crecon 1 REQUIRED)
+find_package(crecon 2 REQUIRED)
 target_link_libraries(app PRIVATE crecon::crecon)
 ```
 
@@ -42,6 +42,50 @@ but a msgpack-c built by crecon writes its install prefix into `msgpack-c.pc`: f
 `CMAKE_INSTALL_PREFIX` when configuring rather than `cmake --install --prefix`.)
 
 The format is specified in [recon-spec](https://github.com/reconformat/recon-spec).
+
+## Using it
+
+The API is `crecon.h`. Every function returns a `recon_status` (`RECON_OK`, or a negative code
+that `recon_status_string` describes). Declare tables, signals, aliases, objects and metadata
+first; the first row or field entry writes the header, after which nothing more can be declared.
+
+```c
+#include <crecon.h>
+
+recon_wall* wall;
+recon_wall_table* table;
+recon_meta* meta;
+recon_wall_create("run.wll", &wall);
+recon_wall_add_table(wall, "run", &table);
+recon_wall_table_add_signal(table, "time");
+recon_wall_table_add_signal(table, "x");
+recon_wall_table_add_alias(table, "x_mm", "x", "aff(1000,0)");   /* x*1000 + 0 */
+recon_wall_table_variable_meta(table, "x", &meta);
+recon_meta_set_string(meta, "units", "m");
+for (int i = 0; i < 100; i++) {
+    double row[2] = {0.01 * i, 0.5 * i};
+    recon_wall_table_write_row_double(table, row, 2);
+}
+recon_wall_close(wall);
+
+size_t n;
+recon_wall_open("run.wll", &wall);
+recon_wall_find_table(wall, "run", &table);
+recon_wall_table_n_rows(table, &n);
+double* x_mm = malloc(n * sizeof (double));
+recon_wall_table_read_double(table, "x_mm", x_mm, n, &n);
+recon_wall_close(wall);
+```
+
+Rows can also be written value by value (`begin_row`, `write_double`/`_float`/`_int64`/`_bool`/
+`_string`/`_value`, `end_row`), and columns read as `double`, `float`, `int64_t`, `bool` or msgpack
+values. Objects take field entries (`recon_wall_object_begin_fields` ... `end_fields`). A wall can
+be read from or written to any storage through `recon_io` callbacks (`recon_wall_open_io`,
+`recon_wall_create_io`). Truncated files open, and read up to their last complete entry
+(`recon_wall_is_truncated`).
+
+crecon 2.0 replaced the 1.x API (`void*` handles, counts given up front); it reads every wall
+1.x wrote.
 
 # Recon File Format
 

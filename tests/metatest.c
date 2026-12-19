@@ -2,40 +2,33 @@
  * Metadata round trip: file, table, variable (signal and alias) and object metadata of every
  * type, including a nested value, written and read back; and the errors the writers give.
  */
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include "crecon.h"
-
-static int failures = 0;
-
-#define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("FAILED line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
-
-static int string_is(const msgpack_object* meta, const char* key, const char* expected) {
-    const char* s;
-    size_t n;
-    return recon_meta_find_string(meta, key, &s, &n) == RECON_OK && n == strlen(expected) && memcmp(s, expected, n) == 0;
-}
+#include "test.h"
 
 static void write_wall(const char* path) {
-    recon_wall wall;
-    recon_wall_table table;
-    recon_wall_object object;
-    recon_wall_object_mobj nested;
+    recon_wall* wall;
+    recon_wall_table* table;
+    recon_wall_object* object;
+    recon_meta* meta;
+    recon_packed* nested;
     msgpack_packer* pk;
-    recon_status status;
+    const msgpack_object* value;
+    size_t n;
     int i;
 
-    CHECK(recon_wall_create(path, 1, 1, &wall) == RECON_OK, "create");
-    CHECK(recon_wall_add_meta_string(wall, "title", "meta test") == RECON_OK, "file string");
-    CHECK(recon_wall_add_meta_int(wall, "version", 3) == RECON_OK, "file int");
-    CHECK(recon_wall_add_meta_double(wall, "scale", 0.25) == RECON_OK, "file double");
-    CHECK(recon_wall_add_meta_boolean(wall, "final", RECON_TRUE) == RECON_OK, "file boolean");
-    CHECK(recon_wall_add_meta_int(wall, "version", 4) == RECON_NAME_NOT_UNIQUE, "duplicate key");
+    CHECK_OK(recon_wall_create(path, &wall));
+    CHECK_OK(recon_wall_meta(wall, &meta));
+    CHECK_OK(recon_meta_set_string(meta, "title", "meta test"));
+    CHECK_OK(recon_meta_set_int64(meta, "version", 3));
+    CHECK_OK(recon_meta_set_double(meta, "scale", 0.25));
+    CHECK_OK(recon_meta_set_bool(meta, "final", true));
+    CHECK_STATUS(recon_meta_set_int64(meta, "version", 4), RECON_ALREADY_DEFINED);
+    CHECK_STATUS(recon_meta_set_string(meta, "x", NULL), RECON_INVALID_ARGUMENT);
+    /* Written metadata is not read back while writing */
+    CHECK_STATUS(recon_meta_n_keys(meta, &n), RECON_WRONG_MODE);
 
     /* A nested value: {"tags": ["a", "b"], "n": -1} */
-    CHECK(recon_wall_object_new_mobj(&nested) == RECON_OK, "new mobj");
-    CHECK(recon_wall_object_get_mobj_packer(nested, &pk) == RECON_OK, "packer");
+    CHECK_OK(recon_packed_new(&nested));
+    CHECK_OK(recon_packed_packer(nested, &pk));
     msgpack_pack_map(pk, 2);
     msgpack_pack_str(pk, 4);
     msgpack_pack_str_body(pk, "tags", 4);
@@ -47,86 +40,101 @@ static void write_wall(const char* path) {
     msgpack_pack_str(pk, 1);
     msgpack_pack_str_body(pk, "n", 1);
     msgpack_pack_int(pk, -1);
-    CHECK(recon_wall_object_finish_mobj(nested) == RECON_OK, "finish mobj");
-    CHECK(recon_wall_add_meta_object(wall, "extra", nested) == RECON_OK, "file object");
+    CHECK_OK(recon_packed_value(nested, &value));
+    CHECK_OK(recon_meta_set_value(meta, "extra", value));
 
-    CHECK(recon_wall_add_table(wall, "run", 2, 1, &table) == RECON_OK, "add table");
-    CHECK(recon_wall_table_add_signal(table, "time") == RECON_OK, "signal");
-    CHECK(recon_wall_table_add_signal(table, "pos") == RECON_OK, "signal");
-    CHECK(recon_wall_table_add_alias(table, "pos_mm", "pos", "aff(1000,0)") == RECON_OK, "alias");
-    CHECK(recon_wall_table_add_meta_string(table, "solver", "dassl") == RECON_OK, "table string");
-    CHECK(recon_wall_table_add_meta_double(table, "tolerance", 1e-6) == RECON_OK, "table double");
-    CHECK(recon_wall_table_add_meta_object(table, "extra", nested) == RECON_OK, "table object");
-    CHECK(recon_wall_table_add_variable_meta_string(table, "time", "units", "s") == RECON_OK, "signal meta");
-    CHECK(recon_wall_table_add_variable_meta_string(table, "pos_mm", "units", "mm") == RECON_OK, "alias meta");
-    CHECK(recon_wall_table_add_variable_meta_int(table, "pos_mm", "digits", 2) == RECON_OK, "alias meta int");
-    CHECK(recon_wall_table_add_variable_meta_string(table, "nothing", "units", "m") == RECON_NOT_FOUND, "unknown variable");
+    CHECK_OK(recon_wall_add_table(wall, "run", &table));
+    CHECK_OK(recon_wall_table_add_signal(table, "time"));
+    CHECK_OK(recon_wall_table_add_signal(table, "pos"));
+    CHECK_OK(recon_wall_table_add_alias(table, "pos_mm", "pos", "aff(1000,0)"));
+    CHECK_OK(recon_wall_table_meta(table, &meta));
+    CHECK_OK(recon_meta_set_string(meta, "solver", "dassl"));
+    CHECK_OK(recon_meta_set_double(meta, "tolerance", 1e-6));
+    CHECK_OK(recon_meta_set_value(meta, "extra", value));
+    CHECK_OK(recon_wall_table_variable_meta(table, "time", &meta));
+    CHECK_OK(recon_meta_set_string(meta, "units", "s"));
+    CHECK_OK(recon_wall_table_variable_meta(table, "pos_mm", &meta));
+    CHECK_OK(recon_meta_set_string(meta, "units", "mm"));
+    CHECK_OK(recon_meta_set_int64(meta, "digits", 2));
+    CHECK_STATUS(recon_wall_table_variable_meta(table, "nothing", &meta), RECON_NOT_FOUND);
 
-    CHECK(recon_wall_add_object(wall, "params", &object) == RECON_OK, "add object");
-    CHECK(recon_wall_object_add_meta_string(object, "source", "model.mo") == RECON_OK, "object string");
-    CHECK(recon_wall_object_add_meta_boolean(object, "fixed", RECON_FALSE) == RECON_OK, "object boolean");
-    recon_wall_object_free_mobj(nested);
+    CHECK_OK(recon_wall_add_object(wall, "params", &object));
+    CHECK_OK(recon_wall_object_meta(object, &meta));
+    CHECK_OK(recon_meta_set_string(meta, "source", "model.mo"));
+    CHECK_OK(recon_meta_set_bool(meta, "fixed", false));
+    recon_packed_free(nested);
 
     for (i = 0; i < 3; i++) {
-        CHECK(recon_wall_table_start_row(table) == RECON_OK, "start row");
-        CHECK(recon_wall_table_row_add_double(table, 0.5 * i) == RECON_OK, "time");
-        CHECK(recon_wall_table_row_add_double(table, 0.125 * i) == RECON_OK, "pos");
-        CHECK(recon_wall_table_end_row(table) == RECON_OK, "end row");
+        double row[2];
+        row[0] = 0.5 * i;
+        row[1] = 0.125 * i;
+        CHECK_OK(recon_wall_table_write_row_double(table, row, 2));
     }
     /* The first row wrote the header: no more metadata */
-    status = recon_wall_add_meta_int(wall, "late", 1);
-    CHECK(status == RECON_ALREADY_FINALIZED, "metadata after finalize: %d", status);
-    CHECK(recon_wall_table_add_meta_int(table, "late", 1) == RECON_ALREADY_FINALIZED, "table metadata after finalize");
-    CHECK(recon_wall_close(wall) == RECON_OK, "close");
+    CHECK_OK(recon_wall_meta(wall, &meta));
+    CHECK_STATUS(recon_meta_set_int64(meta, "late", 1), RECON_ALREADY_FINALIZED);
+    CHECK_OK(recon_wall_table_meta(table, &meta));
+    CHECK_STATUS(recon_meta_set_int64(meta, "late", 1), RECON_ALREADY_FINALIZED);
+    CHECK_OK(recon_wall_close(wall));
 }
 
 static void read_wall(const char* path) {
-    recon_wall wall;
-    recon_wall_table table;
-    recon_wall_object object;
-    msgpack_object meta, extra, tags;
+    recon_wall* wall;
+    recon_wall_table* table;
+    recon_wall_object* object;
+    recon_meta* meta;
+    msgpack_object extra, v;
+    const char* key;
+    size_t n, length;
     double d;
-    int n;
-    recon_booleantype b;
+    int64_t i;
+    bool b;
     double values[3];
 
     if (recon_wall_open(path, &wall) != RECON_OK) {
         CHECK(0, "open");
         return;
     }
-    CHECK(recon_wall_get_meta(wall, &meta) == RECON_OK, "file meta");
-    CHECK(meta.type == MSGPACK_OBJECT_MAP && meta.via.map.size == 5, "file meta has 5 keys");
-    CHECK(string_is(&meta, "title", "meta test"), "title");
-    CHECK(recon_meta_find_int(&meta, "version", &n) == RECON_OK && n == 3, "version");
-    CHECK(recon_meta_find_double(&meta, "scale", &d) == RECON_OK && d == 0.25, "scale");
-    CHECK(recon_meta_find_double(&meta, "version", &d) == RECON_OK && d == 3.0, "an int read as a double");
-    CHECK(recon_meta_find_boolean(&meta, "final", &b) == RECON_OK && b == RECON_TRUE, "final");
-    CHECK(recon_meta_find_int(&meta, "title", &n) == RECON_TYPE_MISMATCH, "a string is not an int");
-    CHECK(recon_meta_find_int(&meta, "absent", &n) == RECON_NOT_FOUND, "absent key");
-    CHECK(recon_meta_find(&meta, "extra", &extra) == RECON_OK && extra.type == MSGPACK_OBJECT_MAP, "nested map");
-    CHECK(recon_meta_find_int(&extra, "n", &n) == RECON_OK && n == -1, "nested n");
-    CHECK(recon_meta_find(&extra, "tags", &tags) == RECON_OK && tags.type == MSGPACK_OBJECT_ARRAY && tags.via.array.size == 2, "nested tags");
+    CHECK_OK(recon_wall_meta(wall, &meta));
+    CHECK(meta_size(meta) == 5, "file meta has 5 keys");
+    CHECK(meta_string_is(meta, "title", "meta test"), "title");
+    CHECK(recon_meta_get_int64(meta, "version", &i) == RECON_OK && i == 3, "version");
+    CHECK(recon_meta_get_double(meta, "scale", &d) == RECON_OK && d == 0.25, "scale");
+    CHECK(recon_meta_get_double(meta, "version", &d) == RECON_OK && d == 3.0, "an int read as a double");
+    CHECK(recon_meta_get_bool(meta, "final", &b) == RECON_OK && b, "final");
+    CHECK_STATUS(recon_meta_get_int64(meta, "title", &i), RECON_TYPE_MISMATCH);
+    CHECK_STATUS(recon_meta_get_int64(meta, "scale", &i), RECON_TYPE_MISMATCH);
+    CHECK_STATUS(recon_meta_get_int64(meta, "absent", &i), RECON_NOT_FOUND);
+    CHECK_STATUS(recon_meta_set_int64(meta, "x", 1), RECON_WRONG_MODE);
+    CHECK(recon_meta_entry(meta, 0, &key, &length, &v) == RECON_OK && length == 5 && memcmp(key, "title", 5) == 0
+            && str_is(&v, "meta test"), "the first entry");
+    CHECK_STATUS(recon_meta_entry(meta, 5, &key, &length, &v), RECON_NOT_FOUND);
+    CHECK(recon_meta_get_value(meta, "extra", &extra) == RECON_OK && extra.type == MSGPACK_OBJECT_MAP && extra.via.map.size == 2, "nested map");
+    CHECK(str_is(&extra.via.map.ptr[0].key, "tags") && extra.via.map.ptr[0].val.type == MSGPACK_OBJECT_ARRAY
+            && extra.via.map.ptr[0].val.via.array.size == 2, "nested tags");
+    CHECK(extra.via.map.ptr[1].val.type == MSGPACK_OBJECT_NEGATIVE_INTEGER && extra.via.map.ptr[1].val.via.i64 == -1, "nested n");
 
-    CHECK(recon_wall_find_table(wall, "run", &table) == RECON_OK, "table");
-    CHECK(recon_wall_table_get_meta(table, &meta) == RECON_OK && string_is(&meta, "solver", "dassl"), "solver");
-    CHECK(recon_meta_find_double(&meta, "tolerance", &d) == RECON_OK && d == 1e-6, "tolerance");
-    CHECK(recon_meta_find(&meta, "extra", &extra) == RECON_OK && extra.type == MSGPACK_OBJECT_MAP, "table nested");
-    CHECK(recon_wall_table_get_variable_meta(table, "time", &meta) == RECON_OK && string_is(&meta, "units", "s"), "time units");
-    CHECK(recon_wall_table_get_variable_meta(table, "pos_mm", &meta) == RECON_OK && string_is(&meta, "units", "mm"), "pos_mm units");
-    CHECK(recon_meta_find_int(&meta, "digits", &n) == RECON_OK && n == 2, "pos_mm digits");
-    CHECK(recon_wall_table_get_variable_meta(table, "pos", &meta) == RECON_OK && meta.type == MSGPACK_OBJECT_MAP && meta.via.map.size == 0, "pos has none");
-    CHECK(recon_wall_table_get_variable_meta(table, "nothing", &meta) == RECON_NOT_FOUND, "unknown variable");
-    CHECK(recon_wall_table_get_signal_double(table, "pos_mm", values) == RECON_OK && values[2] == 250.0, "pos_mm values");
+    CHECK_OK(recon_wall_find_table(wall, "run", &table));
+    CHECK_OK(recon_wall_table_meta(table, &meta));
+    CHECK(meta_string_is(meta, "solver", "dassl"), "solver");
+    CHECK(recon_meta_get_double(meta, "tolerance", &d) == RECON_OK && d == 1e-6, "tolerance");
+    CHECK(recon_meta_get_value(meta, "extra", &extra) == RECON_OK && extra.type == MSGPACK_OBJECT_MAP, "table nested");
+    CHECK(recon_wall_table_variable_meta(table, "time", &meta) == RECON_OK && meta_string_is(meta, "units", "s"), "time units");
+    CHECK(recon_wall_table_variable_meta(table, "pos_mm", &meta) == RECON_OK && meta_string_is(meta, "units", "mm"), "pos_mm units");
+    CHECK(recon_meta_get_int64(meta, "digits", &i) == RECON_OK && i == 2, "pos_mm digits");
+    CHECK(recon_wall_table_variable_meta(table, "pos", &meta) == RECON_OK && meta_size(meta) == 0, "pos has none");
+    CHECK_STATUS(recon_wall_table_variable_meta(table, "nothing", &meta), RECON_NOT_FOUND);
+    CHECK(recon_wall_table_read_double(table, "pos_mm", values, 3, &n) == RECON_OK && n == 3 && values[2] == 250.0, "pos_mm values");
 
-    CHECK(recon_wall_find_object(wall, "params", &object) == RECON_OK, "object");
-    CHECK(recon_wall_object_get_meta(object, &meta) == RECON_OK && string_is(&meta, "source", "model.mo"), "source");
-    CHECK(recon_meta_find_boolean(&meta, "fixed", &b) == RECON_OK && b == RECON_FALSE, "fixed");
-    CHECK(recon_wall_close(wall) == RECON_OK, "close");
+    CHECK_OK(recon_wall_find_object(wall, "params", &object));
+    CHECK_OK(recon_wall_object_meta(object, &meta));
+    CHECK(meta_string_is(meta, "source", "model.mo"), "source");
+    CHECK(recon_meta_get_bool(meta, "fixed", &b) == RECON_OK && !b, "fixed");
+    CHECK_OK(recon_wall_close(wall));
 }
 
 int main(void) {
     write_wall("meta.wll");
     read_wall("meta.wll");
-    printf("%d failure(s)\n", failures);
-    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    return report();
 }

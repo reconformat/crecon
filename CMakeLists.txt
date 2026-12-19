@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(crecon
-  VERSION 1.0.0
+  VERSION 2.0.0
   DESCRIPTION "C implementation of the recon wall simulation-results format"
   HOMEPAGE_URL "https://github.com/reconformat/crecon"
   LANGUAGES C)
@@ -15,7 +15,8 @@ option(CRECON_BUILD_TESTS "Build the crecon tests" ${PROJECT_IS_TOP_LEVEL})
 option(CRECON_FETCH_MSGPACK "Download and build msgpack-c if no installed copy is found" ON)
 option(CRECON_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (gcc/clang)" OFF)
 
-# crecon (and msgpack-c) have no export annotations: export every symbol from a Windows DLL
+# msgpack-c has no export annotations: export every symbol from its Windows DLL. crecon's
+# exports are marked (CRECON_API), and nothing else is exported.
 set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
 # Executables and DLLs in one directory, so tests find a fetched msgpack-c DLL beside crecon's
@@ -48,16 +49,28 @@ else()
 endif()
 
 set(CRECON_SOURCES
+  crecon/crecon_io.c
+  crecon/crecon_meta.c
+  crecon/crecon_object.c
+  crecon/crecon_table.c
   crecon/crecon_transform.c
   crecon/crecon_util.c
-  crecon/crecon_wall.c
-  crecon/crecon_wall_meta.c
-  crecon/crecon_wall_object.c
-  crecon/crecon_wall_table.c
-  crecon/crecon_wall_table_row.c)
+  crecon/crecon_wall.c)
 
 add_library(crecon ${CRECON_SOURCES})
 add_library(crecon::crecon ALIAS crecon)
+
+# crecon_export.h: how the functions are exported, which depends on the library type
+if(BUILD_SHARED_LIBS)
+  set(CRECON_SHARED 1)
+else()
+  set(CRECON_SHARED 0)
+endif()
+configure_file(cmake/crecon_export.h.in ${CMAKE_CURRENT_BINARY_DIR}/include/crecon_export.h @ONLY)
+set_target_properties(crecon PROPERTIES
+  WINDOWS_EXPORT_ALL_SYMBOLS OFF
+  C_VISIBILITY_PRESET hidden)
+target_compile_definitions(crecon PRIVATE CRECON_BUILDING)
 
 set_target_properties(crecon PROPERTIES
   C_STANDARD 99
@@ -76,6 +89,7 @@ endif()
 
 target_include_directories(crecon PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/crecon>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/crecon>)
 # Public: crecon.h includes msgpack.h and its API takes msgpack types
 target_link_libraries(crecon PUBLIC msgpack-c)
@@ -101,7 +115,7 @@ install(TARGETS crecon EXPORT creconTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES crecon/crecon.h
+install(FILES crecon/crecon.h ${CMAKE_CURRENT_BINARY_DIR}/include/crecon_export.h
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/crecon)
 install(EXPORT creconTargets
   NAMESPACE crecon::

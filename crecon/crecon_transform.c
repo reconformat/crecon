@@ -73,7 +73,7 @@ static double to_double(const char* s, size_t n) {
     return value;
 }
 
-recon_status recon_transform_parse(const char* transform, recon_transform_parsed* out) {
+recon_status recon_transform_parse(const char* transform, recon_transform* out) {
     size_t length, i, n = 0, comma = 0, commas = 0;
     char* s;
     recon_status status = RECON_INVALID_TRANSFORM;
@@ -117,7 +117,7 @@ recon_status recon_transform_parse(const char* transform, recon_transform_parsed
     return status;
 }
 
-double recon_transform_parsed_double(const recon_transform_parsed* t, double x) {
+double recon_transform_double(const recon_transform* t, double x) {
     switch (t->kind) {
         case RECON_TRANSFORM_INV:
             return -x;
@@ -128,39 +128,12 @@ double recon_transform_parsed_double(const recon_transform_parsed* t, double x) 
     }
 }
 
-static int round_to_int(double x) {
-    if (x != x) {
-        return 0;
-    }
-    if (x >= 2147483647.0) {
-        return 2147483647;
-    }
-    if (x <= -2147483648.0) {
-        return -2147483647 - 1;
-    }
-    return (int) (x < 0 ? x - 0.5 : x + 0.5);
-}
-
-int recon_transform_parsed_int(const recon_transform_parsed* t, int x) {
-    switch (t->kind) {
-        case RECON_TRANSFORM_INV:
-            return x == -2147483647 - 1 ? 2147483647 : -x;
-        case RECON_TRANSFORM_AFF:
-            return round_to_int((double) x * t->scale + t->offset);
-        default:
-            return x;
-    }
-}
-
-recon_booleantype recon_transform_parsed_boolean(const recon_transform_parsed* t, recon_booleantype x) {
+bool recon_transform_bool(const recon_transform* t, bool x) {
     /* Booleans are not numbers: aff leaves them unchanged, inv is a logical not */
-    if (t->kind == RECON_TRANSFORM_INV) {
-        return x ? RECON_FALSE : RECON_TRUE;
-    }
-    return x;
+    return t->kind == RECON_TRANSFORM_INV ? !x : x;
 }
 
-msgpack_object recon_transform_parsed_object(const recon_transform_parsed* t, msgpack_object o) {
+msgpack_object recon_transform_value(const recon_transform* t, msgpack_object o) {
     msgpack_object r = o;
     double x;
     if (t->kind == RECON_TRANSFORM_NONE) {
@@ -168,12 +141,12 @@ msgpack_object recon_transform_parsed_object(const recon_transform_parsed* t, ms
     }
     switch (o.type) {
         case MSGPACK_OBJECT_BOOLEAN:
-            r.via.boolean = recon_transform_parsed_boolean(t, o.via.boolean ? RECON_TRUE : RECON_FALSE) ? true : false;
+            r.via.boolean = recon_transform_bool(t, o.via.boolean);
             return r;
         case MSGPACK_OBJECT_FLOAT32:
         case MSGPACK_OBJECT_FLOAT64:
             r.type = MSGPACK_OBJECT_FLOAT64;
-            r.via.f64 = recon_transform_parsed_double(t, o.via.f64);
+            r.via.f64 = recon_transform_double(t, o.via.f64);
             return r;
         case MSGPACK_OBJECT_POSITIVE_INTEGER:
             if (t->kind == RECON_TRANSFORM_INV) {
@@ -205,19 +178,8 @@ msgpack_object recon_transform_parsed_object(const recon_transform_parsed* t, ms
     }
     /* An affine transform of an integer is a float (8.2.2) */
     r.type = MSGPACK_OBJECT_FLOAT64;
-    r.via.f64 = recon_transform_parsed_double(t, x);
+    r.via.f64 = recon_transform_double(t, x);
     return r;
-}
-
-/* Pass unallocated strings as parameters */
-recon_status recon_transform_create_none(char** t) {
-    *t = NULL;
-    return RECON_OK;
-}
-
-recon_status recon_transform_create_inverse(char** t) {
-    *t = recon_util_strdup("inv");
-    return *t == NULL ? RECON_SERIALIZATION_ERROR : RECON_OK;
 }
 
 /* The shortest %g form of x that reads back exactly, with "." as the decimal point */
@@ -243,44 +205,46 @@ static void format_number(char* out, size_t size, double x) {
     out[j] = '\0';
 }
 
-recon_status recon_transform_create_affine(char** t, double scale, double offset) {
-    char s[64], o[64];
-    size_t length;
-    *t = NULL;
+recon_status recon_transform_affine(double scale, double offset, char* buffer, size_t size) {
+    char s[40], o[40];
+    if (buffer == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
     if (!isfinite(scale) || !isfinite(offset)) {
         return RECON_INVALID_TRANSFORM;
     }
-    if (scale == 1.0 && offset == 0.0) {
-        return recon_transform_create_none(t);
-    }
     format_number(s, sizeof s, scale);
     format_number(o, sizeof o, offset);
-    length = strlen("aff(,)") + strlen(s) + strlen(o);
-    *t = (char*) malloc(length + 1);
-    if (*t == NULL) {
-        return RECON_SERIALIZATION_ERROR;
+    if (strlen(s) + strlen(o) + strlen("aff(,)") + 1 > size) {
+        return RECON_BUFFER_TOO_SMALL;
     }
-    snprintf(*t, length + 1, "aff(%s,%s)", s, o);
+    snprintf(buffer, size, "aff(%s,%s)", s, o);
     return RECON_OK;
 }
 
+recon_status recon_transform_check(const char* transform) {
+    recon_transform t;
+    return recon_transform_parse(transform, &t);
+}
+
 recon_status recon_transform_apply_double(const char* transform, double in, double* out) {
-    recon_transform_parsed t;
-    recon_status status = recon_transform_parse(transform, &t);
-    *out = status == RECON_OK ? recon_transform_parsed_double(&t, in) : in;
+    recon_transform t;
+    recon_status status;
+    if (out == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    status = recon_transform_parse(transform, &t);
+    *out = status == RECON_OK ? recon_transform_double(&t, in) : in;
     return status;
 }
 
-recon_status recon_transform_apply_int(const char* transform, int in, int* out) {
-    recon_transform_parsed t;
-    recon_status status = recon_transform_parse(transform, &t);
-    *out = status == RECON_OK ? recon_transform_parsed_int(&t, in) : in;
-    return status;
-}
-
-recon_status recon_transform_apply_boolean(const char* transform, recon_booleantype in, recon_booleantype* out) {
-    recon_transform_parsed t;
-    recon_status status = recon_transform_parse(transform, &t);
-    *out = status == RECON_OK ? recon_transform_parsed_boolean(&t, in) : in;
+recon_status recon_transform_apply_bool(const char* transform, bool in, bool* out) {
+    recon_transform t;
+    recon_status status;
+    if (out == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    status = recon_transform_parse(transform, &t);
+    *out = status == RECON_OK ? recon_transform_bool(&t, in) : in;
     return status;
 }
