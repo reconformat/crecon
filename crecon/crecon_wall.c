@@ -229,7 +229,7 @@ recon_status recon_wall_open_io(const recon_io* io, recon_wall** out) {
     if (got < size) {
         return wall_close_free(wall, RECON_READ_ERROR);
     }
-    ret = msgpack_unpack_next(&(wall->header), wall->headerdata, size, &offset);
+    ret = recon_unpack(&(wall->header), wall->headerdata, size, &offset);
     if (ret != MSGPACK_UNPACK_SUCCESS && ret != MSGPACK_UNPACK_EXTRA_BYTES) {
         return wall_close_free(wall, RECON_DESERIALIZATION_ERROR);
     }
@@ -365,7 +365,7 @@ recon_status recon_wall_load(recon_wall* wall) {
         entry->data = data;
         msgpack_unpacked_init(&(entry->unpacked));
         offset = 0;
-        ret = msgpack_unpack_next(&(entry->unpacked), data, n, &offset);
+        ret = recon_unpack(&(entry->unpacked), data, n, &offset);
         /* An entry that is not exactly one usable value ends the file too (9.2) */
         if (ret != MSGPACK_UNPACK_SUCCESS || offset != n || !entry_is_valid(wall, &(entry->unpacked.data))) {
             msgpack_unpacked_destroy(&(entry->unpacked));

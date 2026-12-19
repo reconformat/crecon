@@ -286,6 +286,11 @@ bool recon_key_is(const msgpack_object* key, const char* name);
 /* A map's value for a key, or NULL (also when it is not a map) */
 const msgpack_object* recon_map_find(const msgpack_object* map, const char* key);
 
+/* msgpack_unpack_next for data from a file: a value whose arrays, maps, strings, bins or exts
+   declare more than the bytes left could hold is MSGPACK_UNPACK_CONTINUE (cut short), never
+   given to msgpack-c, which would allocate the declared size first */
+msgpack_unpack_return recon_unpack(msgpack_unpacked* result, const char* data, size_t size, size_t* offset);
+
 /* recon_index (declared above) */
 void recon_index_free(recon_index* index);
 bool recon_index_add(recon_index* index, const void* items, recon_index_key key, size_t i);
