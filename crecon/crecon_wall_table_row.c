@@ -138,7 +138,7 @@ recon_status recon_wall_table_count_rows(recon_wall_table tab, int* nrows) {
         switch (object->type) {
             case MSGPACK_OBJECT_MAP:
                 map = object->via.map;
-                if (memcmp(table->name, map.ptr->key.via.raw.ptr, map.ptr->key.via.raw.size) == 0) {
+                if (recon_util_key_is(map.ptr->key, table->name)) {
                     n++;
                 }
                 break;
@@ -246,7 +246,7 @@ recon_status recon_wall_table_find_row_index(recon_wall_table tab, int tableInde
         switch (object->type) {
             case MSGPACK_OBJECT_MAP:
                 map = object->via.map;
-                if (memcmp(table->name, map.ptr->key.via.raw.ptr, map.ptr->key.via.raw.size) == 0) {
+                if (recon_util_key_is(map.ptr->key, table->name)) {
                     switch (map.ptr->val.type) {
                         case MSGPACK_OBJECT_ARRAY:
                             if (tableIndex == nTableRows) {
@@ -295,7 +295,7 @@ recon_status recon_wall_table_get_row_double(recon_wall_table tab, int n, double
     switch (object->type) {
         case MSGPACK_OBJECT_MAP:
             map = object->via.map;
-            if (memcmp(table->name, map.ptr->key.via.raw.ptr, map.ptr->key.via.raw.size) == 0) {
+            if (recon_util_key_is(map.ptr->key, table->name)) {
                 switch (map.ptr->val.type) {
                     case MSGPACK_OBJECT_ARRAY:
                         array = map.ptr->val.via.array;
@@ -364,7 +364,7 @@ recon_status recon_wall_table_get_row_integer(recon_wall_table tab, int n, int *
     switch (object->type) {
         case MSGPACK_OBJECT_MAP:
             map = object->via.map;
-            if (memcmp(table->name, map.ptr->key.via.raw.ptr, map.ptr->key.via.raw.size) == 0) {
+            if (recon_util_key_is(map.ptr->key, table->name)) {
                 switch (map.ptr->val.type) {
                     case MSGPACK_OBJECT_ARRAY:
                         array = map.ptr->val.via.array;
@@ -431,7 +431,7 @@ recon_status recon_wall_table_get_row_boolean(recon_wall_table tab, int n, recon
     switch (object->type) {
         case MSGPACK_OBJECT_MAP:
             map = object->via.map;
-            if (memcmp(table->name, map.ptr->key.via.raw.ptr, map.ptr->key.via.raw.size) == 0) {
+            if (recon_util_key_is(map.ptr->key, table->name)) {
                 switch (map.ptr->val.type) {
                     case MSGPACK_OBJECT_ARRAY:
                         array = map.ptr->val.via.array;
@@ -505,7 +505,7 @@ recon_status recon_wall_table_get_row_object(recon_wall_table tab, int n, msgpac
     switch (object->type) {
         case MSGPACK_OBJECT_MAP:
             map = object->via.map;
-            if (memcmp(table->name, map.ptr->key.via.raw.ptr, map.ptr->key.via.raw.size) == 0) {
+            if (recon_util_key_is(map.ptr->key, table->name)) {
                 switch (map.ptr->val.type) {
                     case MSGPACK_OBJECT_ARRAY:
                         array = map.ptr->val.via.array;
@@ -568,7 +568,7 @@ recon_status recon_wall_table_get_signal_double(recon_wall_table tab, char* sign
         switch (object->type) {
             case MSGPACK_OBJECT_MAP:
                 map = object->via.map;
-                if (memcmp(table->name, map.ptr->key.via.raw.ptr, map.ptr->key.via.raw.size) == 0) {
+                if (recon_util_key_is(map.ptr->key, table->name)) {
                     switch (map.ptr->val.type) {
                         case MSGPACK_OBJECT_ARRAY:
                             array = map.ptr->val.via.array;
@@ -644,7 +644,7 @@ recon_status recon_wall_table_get_signal_integer(recon_wall_table tab, char* sig
         switch (object->type) {
             case MSGPACK_OBJECT_MAP:
                 map = object->via.map;
-                if (memcmp(table->name, map.ptr->key.via.raw.ptr, map.ptr->key.via.raw.size) == 0) {
+                if (recon_util_key_is(map.ptr->key, table->name)) {
                     switch (map.ptr->val.type) {
                         case MSGPACK_OBJECT_ARRAY:
                             array = map.ptr->val.via.array;
@@ -717,7 +717,7 @@ recon_status recon_wall_table_get_signal_boolean(recon_wall_table tab, char* sig
         switch (object->type) {
             case MSGPACK_OBJECT_MAP:
                 map = object->via.map;
-                if (memcmp(table->name, map.ptr->key.via.raw.ptr, map.ptr->key.via.raw.size) == 0) {
+                if (recon_util_key_is(map.ptr->key, table->name)) {
                     switch (map.ptr->val.type) {
                         case MSGPACK_OBJECT_ARRAY:
                             array = map.ptr->val.via.array;
@@ -798,7 +798,7 @@ recon_status recon_wall_table_get_signal_object(recon_wall_table tab, char* sign
         switch (object->type) {
             case MSGPACK_OBJECT_MAP:
                 map = object->via.map;
-                if (memcmp(table->name, map.ptr->key.via.raw.ptr, map.ptr->key.via.raw.size) == 0) {
+                if (recon_util_key_is(map.ptr->key, table->name)) {
                     switch (map.ptr->val.type) {
                         case MSGPACK_OBJECT_ARRAY:
                             array = map.ptr->val.via.array;

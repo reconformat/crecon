@@ -69,13 +69,13 @@ recon_status recon_wall_open(const char *filename, recon_wall* out) {
 }
 
 recon_status recon_wall_visit_keyvalue(wall_file* wall, msgpack_object key, msgpack_object value) {
-    if (memcmp(key.via.raw.ptr, "fmeta", key.via.raw.size) == 0) {
+    if (recon_util_key_is(key, "fmeta")) {
         return recon_wall_visit_fmeta(wall, value.via.map);
     }
-    if (memcmp(key.via.raw.ptr, "tabs", key.via.raw.size) == 0) {
+    if (recon_util_key_is(key, "tabs")) {
         return recon_wall_visit_tables(wall, value.via.map);
     }
-    if (memcmp(key.via.raw.ptr, "objs", key.via.raw.size) == 0) {
+    if (recon_util_key_is(key, "objs")) {
         return recon_wall_visit_objs(wall, value.via.map);
     }
     return RECON_OK;
@@ -223,7 +223,7 @@ recon_status recon_wall_table_visit_aliases(recon_wall_table table, msgpack_obje
 
 recon_status recon_wall_table_visit_alias_fields(msgpack_object_map map, char** base, char** transform) {
     if (map.size > 0 && map.size <= 2) {
-        if (memcmp(map.ptr[0].key.via.raw.ptr, "s", map.ptr[0].key.via.raw.size) == 0) {
+        if (recon_util_key_is(map.ptr[0].key, "s")) {
             *base = realloc(*base, map.ptr[0].val.via.raw.size + 1);
             memcpy(*base, map.ptr[0].val.via.raw.ptr, map.ptr[0].val.via.raw.size);
             (*base)[map.ptr[0].val.via.raw.size] = '\0';
@@ -232,7 +232,7 @@ recon_status recon_wall_table_visit_alias_fields(msgpack_object_map map, char** 
             return RECON_DESERIALIZATION_ERROR;
         }
         if (map.size == 2) {
-            if (memcmp(map.ptr[1].key.via.raw.ptr, "t", map.ptr[1].key.via.raw.size) == 0) {
+            if (recon_util_key_is(map.ptr[1].key, "t")) {
                 *transform = realloc(*transform, map.ptr[1].val.via.raw.size + 1);
                 memcpy(*transform, map.ptr[1].val.via.raw.ptr, map.ptr[1].val.via.raw.size);
                 (*transform)[map.ptr[1].val.via.raw.size] = '\0';
@@ -250,22 +250,22 @@ recon_status recon_wall_table_visit_alias_fields(msgpack_object_map map, char** 
 recon_status recon_wall_visit_table_elements(msgpack_object_map map, msgpack_object_map* tmeta, msgpack_object_array* signals, msgpack_object_map* aliases, msgpack_object_map* vmeta) {
     uint32_t i;
     for (i = 0; i < map.size; i++) {
-        if (memcmp(map.ptr[i].key.via.raw.ptr, "tmeta", map.ptr[i].key.via.raw.size) == 0) {
+        if (recon_util_key_is(map.ptr[i].key, "tmeta")) {
             //Any restrictions on structure of vals?
             *tmeta = map.ptr[i].val.via.map;
-        } else if (memcmp(map.ptr[i].key.via.raw.ptr, "sigs", map.ptr[i].key.via.raw.size) == 0) {
+        } else if (recon_util_key_is(map.ptr[i].key, "sigs")) {
             //Check the value is an array
             if (map.ptr[i].val.type != MSGPACK_OBJECT_ARRAY) {
                 return RECON_DESERIALIZATION_ERROR;
             }
             *signals = map.ptr[i].val.via.array;
-        } else if (memcmp(map.ptr[i].key.via.raw.ptr, "als", map.ptr[i].key.via.raw.size) == 0) {
+        } else if (recon_util_key_is(map.ptr[i].key, "als")) {
             //Should be a map
             if (map.ptr[i].val.type != MSGPACK_OBJECT_MAP) {
                 return RECON_DESERIALIZATION_ERROR;
             }
             *aliases = map.ptr[i].val.via.map;
-        } else if (memcmp(map.ptr[i].key.via.raw.ptr, "vmeta", map.ptr[i].key.via.raw.size) == 0) {
+        } else if (recon_util_key_is(map.ptr[i].key, "vmeta")) {
             //Should be a map
             if (map.ptr[i].val.type != MSGPACK_OBJECT_MAP) {
                 return RECON_DESERIALIZATION_ERROR;

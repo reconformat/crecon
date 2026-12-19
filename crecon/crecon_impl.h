@@ -117,6 +117,9 @@ extern "C" {
 	void recon_util_int_to_bytes(uint32_t, char*);
 	int recon_util_digits(int);
 
+	/* Whether a msgpack key is exactly the string name (not merely a prefix of it) */
+	int recon_util_key_is(msgpack_object key, const char* name);
+
 	recon_status recon_wall_free_object(wall_object*);
 	recon_status recon_wall_free_object_field(wall_field*);
 	recon_status recon_wall_object_find_buffered_field(recon_wall_object , const char* , int* );

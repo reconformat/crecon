@@ -85,7 +85,14 @@ install(FILES
   ${CMAKE_CURRENT_BINARY_DIR}/creconConfigVersion.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crecon)
 
-# pkg-config paths may be absolute or relative to the prefix
+# crecon.pc finds its prefix from its own location (${pcfiledir}), so an installed tree can move;
+# include and lib directories may be absolute or relative to the prefix
+if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+  set(CRECON_PC_PREFIX "${CMAKE_INSTALL_PREFIX}")
+else()
+  file(RELATIVE_PATH pc_to_prefix "/prefix/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/prefix")
+  set(CRECON_PC_PREFIX "\${pcfiledir}/${pc_to_prefix}")
+endif()
 foreach(dir LIBDIR INCLUDEDIR)
   if(IS_ABSOLUTE "${CMAKE_INSTALL_${dir}}")
     set(CRECON_PC_${dir} "${CMAKE_INSTALL_${dir}}")
