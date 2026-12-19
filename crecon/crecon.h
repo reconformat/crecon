@@ -24,7 +24,7 @@
 #ifndef CRECON_H
 #define	CRECON_H
 #include <stdio.h>
-#include "msgpack.h"
+#include <msgpack.h>
 #define RECON_OK 0
 #define RECON_ALREADY_DEFINED -1
 #define RECON_NAME_NOT_UNIQUE -2
@@ -321,7 +321,7 @@ extern "C" {
      * recon_wall_object_new_mobj(&m_obj);
      * recon_wall_object_get_mobj_packer(m_obj, &packer);
      * recon_wall_object_get_mobj_buffer(m_obj, &buffer);
-     * msgpack_pack_raw(packer, ...);
+     * msgpack_pack_str(packer, ...);
      * ....
      * msgpack_pack_map(packer,...);
      * ...

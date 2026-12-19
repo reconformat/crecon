@@ -12,8 +12,8 @@ recon_status recon_wall_table_start_row(recon_wall_table tab) {
     file->positionatrowstart = file->buffer->size;
     msgpack_sbuffer_write(file->buffer, __recon_size_placeholder, 4);
     msgpack_pack_map(file->packer, 1);
-    msgpack_pack_raw(file->packer, strlen(table->name));
-    msgpack_pack_raw_body(file->packer, table->name, strlen(table->name));
+    msgpack_pack_str(file->packer, strlen(table->name));
+    msgpack_pack_str_body(file->packer, table->name, strlen(table->name));
     msgpack_pack_array(file->packer, table->nsignals);
     return RECON_OK;
 }
@@ -46,8 +46,8 @@ recon_status recon_wall_table_row_add_string(recon_wall_table tab, char* v) {
     if (file->currentrowwritten >= file->currentrowtablesize) {
         return RECON_INCOMPLETE_ROW;
     }
-    msgpack_pack_raw(file->packer, strlen(v));
-    msgpack_pack_raw_body(file->packer, v, strlen(v));
+    msgpack_pack_str(file->packer, strlen(v));
+    msgpack_pack_str_body(file->packer, v, strlen(v));
     file->currentrowwritten++;
     return RECON_OK;
 }
@@ -91,8 +91,8 @@ recon_status recon_wall_table_row_add_string_array(recon_wall_table tab, char **
     }
     msgpack_pack_array(file->packer, nv);
     for (i = 0; i < nv; i++) {
-        msgpack_pack_raw(file->packer, strlen(v[i]));
-        msgpack_pack_raw_body(file->packer, v[i], strlen(v[i]));
+        msgpack_pack_str(file->packer, strlen(v[i]));
+        msgpack_pack_str_body(file->packer, v[i], strlen(v[i]));
     }
     file->currentrowwritten++; //Assume array is single element in row
     return RECON_OK;
@@ -108,7 +108,7 @@ recon_status recon_wall_table_end_row(recon_wall_table tab) {
     }
     size = file->buffer->size - (file->positionatrowstart + 4);
     recon_util_int_to_bytes(size, bytes);
-    msgpack_sbuffer_insert(file->buffer, file->positionatrowstart, bytes, 4);
+    recon_util_sbuffer_overwrite(file->buffer, file->positionatrowstart, bytes, 4);
     file->currentrowtable = NULL;
     file->currentrowtablesize = 0;
     file->currentrowwritten = 0;
@@ -196,11 +196,15 @@ recon_status recon_wall_row_buffer_append(recon_wall_row_buffer* buffer, char* d
     memcpy(row->data, data, size);
     row->unpacked = (msgpack_unpacked*) malloc(sizeof (msgpack_unpacked));
     msgpack_unpacked_init(row->unpacked);
-    if (msgpack_unpack_next(row->unpacked, row->data, size, NULL)) {
+    /* One entry is exactly one msgpack value */
+    if (msgpack_unpack_next(row->unpacked, row->data, size, NULL) == MSGPACK_UNPACK_SUCCESS) {
         buffer->size++;
         return RECON_OK;
     }
-    return RECON_SERIALIZATION_ERROR;
+    msgpack_unpacked_destroy(row->unpacked);
+    free(row->unpacked);
+    free(row->data);
+    return RECON_DESERIALIZATION_ERROR;
 }
 
 recon_status recon_wall_row_destroy(recon_wall_row* row) {
@@ -305,8 +309,9 @@ recon_status recon_wall_table_get_row_double(recon_wall_table tab, int n, double
                         }
                         for (column = 0; column < nsignals; column++) {
                             switch (array.ptr[column].type) {
-                                case MSGPACK_OBJECT_DOUBLE:
-                                    out[column] = array.ptr[column].via.dec;
+                                case MSGPACK_OBJECT_FLOAT64:
+                                case MSGPACK_OBJECT_FLOAT32:
+                                    out[column] = array.ptr[column].via.f64;
                                     break;
                                 case MSGPACK_OBJECT_POSITIVE_INTEGER:
                                     out[column] = 1.0 * array.ptr[column].via.u64;
@@ -576,8 +581,9 @@ recon_status recon_wall_table_get_signal_double(recon_wall_table tab, char* sign
                                 return RECON_INCOMPLETE_ROW;
                             }
                             switch (array.ptr[column].type) {
-                                case MSGPACK_OBJECT_DOUBLE:
-                                    s[n] = array.ptr[column].via.dec;
+                                case MSGPACK_OBJECT_FLOAT64:
+                                case MSGPACK_OBJECT_FLOAT32:
+                                    s[n] = array.ptr[column].via.f64;
                                     break;
                                 case MSGPACK_OBJECT_POSITIVE_INTEGER:
                                     s[n] = 1.0 * array.ptr[column].via.u64;

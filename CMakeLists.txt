@@ -8,13 +8,44 @@ project(crecon
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
+include(FetchContent)
 
 option(BUILD_SHARED_LIBS "Build crecon as a shared library" OFF)
 option(CRECON_BUILD_TESTS "Build the crecon tests" ${PROJECT_IS_TOP_LEVEL})
+option(CRECON_FETCH_MSGPACK "Download and build msgpack-c if no installed copy is found" ON)
 option(CRECON_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (gcc/clang)" OFF)
 
-# crecon has no export annotations: export every symbol from a Windows DLL
+# crecon (and msgpack-c) have no export annotations: export every symbol from a Windows DLL
 set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
+# Executables and DLLs in one directory, so tests find a fetched msgpack-c DLL beside crecon's
+if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
+endif()
+
+# msgpack-c 6 or 7 (the C library, package msgpack-c, target msgpack-c): an installed copy, else
+# release 7.0.2 downloaded and built with crecon (and installed with it)
+set(CRECON_MSGPACK_VERSION 7.0.2)
+find_package(msgpack-c 7 CONFIG QUIET)
+if(NOT msgpack-c_FOUND)
+  find_package(msgpack-c 6 CONFIG QUIET)
+endif()
+if(msgpack-c_FOUND)
+  message(STATUS "crecon: using installed msgpack-c ${msgpack-c_VERSION} (${msgpack-c_DIR})")
+  set(CRECON_MSGPACK_FETCHED OFF)
+elseif(CRECON_FETCH_MSGPACK)
+  message(STATUS "crecon: msgpack-c not found, building ${CRECON_MSGPACK_VERSION}")
+  set(MSGPACK_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(MSGPACK_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(msgpack-c
+    URL https://github.com/msgpack/msgpack-c/releases/download/c-${CRECON_MSGPACK_VERSION}/msgpack-c-${CRECON_MSGPACK_VERSION}.tar.gz
+    URL_HASH SHA256=6ae50f69612871aa01de76bec904165cd2a2fc30ff9f653f2f60a663c5c1a86c
+    DOWNLOAD_EXTRACT_TIMESTAMP ON)
+  FetchContent_MakeAvailable(msgpack-c)
+  set(CRECON_MSGPACK_FETCHED ON)
+else()
+  message(FATAL_ERROR "crecon needs msgpack-c 6 or 7 (https://github.com/msgpack/msgpack-c, the C library): install it, point CMAKE_PREFIX_PATH at it, or set CRECON_FETCH_MSGPACK=ON")
+endif()
 
 set(CRECON_SOURCES
   crecon/crecon_transform.c
@@ -23,13 +54,7 @@ set(CRECON_SOURCES
   crecon/crecon_wall_meta.c
   crecon/crecon_wall_object.c
   crecon/crecon_wall_table.c
-  crecon/crecon_wall_table_row.c
-  # Vendored msgpack-c 0.5.6 (replaced by C2)
-  crecon/objectc.c
-  crecon/unpack.c
-  crecon/version.c
-  crecon/vrefbuffer.c
-  crecon/zone.c)
+  crecon/crecon_wall_table_row.c)
 
 add_library(crecon ${CRECON_SOURCES})
 add_library(crecon::crecon ALIAS crecon)
@@ -41,10 +66,11 @@ set_target_properties(crecon PROPERTIES
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR})
 
-# crecon.h includes the msgpack headers, so they are installed beside it
 target_include_directories(crecon PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/crecon>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/crecon>)
+# Public: crecon.h includes msgpack.h and its API takes msgpack types
+target_link_libraries(crecon PUBLIC msgpack-c)
 
 if(MSVC)
   target_compile_definitions(crecon PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -67,11 +93,8 @@ install(TARGETS crecon EXPORT creconTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES crecon/crecon.h crecon/msgpack.h
+install(FILES crecon/crecon.h
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/crecon)
-install(DIRECTORY crecon/msgpack
-  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/crecon
-  FILES_MATCHING PATTERN "*.h")
 install(EXPORT creconTargets
   NAMESPACE crecon::
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crecon)

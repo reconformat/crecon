@@ -62,20 +62,20 @@ recon_status test1_write_mobj_field(recon_wall_object object) {
     }
     // Manually construct msgpack version of object
     msgpack_pack_map(packer, 3); //myobj : {str_a, str_b, str_array}
-    msgpack_pack_raw(packer, strlen("str_a"));
-    msgpack_pack_raw_body(packer, "str_a", strlen("str_a"));
-    msgpack_pack_raw(packer, strlen(myobj.str_a));
-    msgpack_pack_raw_body(packer, myobj.str_a, strlen(myobj.str_a));
-    msgpack_pack_raw(packer, strlen("str_b"));
-    msgpack_pack_raw_body(packer, "str_b", strlen("str_b"));
-    msgpack_pack_raw(packer, strlen(myobj.str_b));
-    msgpack_pack_raw_body(packer, myobj.str_b, strlen(myobj.str_b));
-    msgpack_pack_raw(packer, strlen("str_array"));
-    msgpack_pack_raw_body(packer, "str_array", strlen("str_array"));
+    msgpack_pack_str(packer, strlen("str_a"));
+    msgpack_pack_str_body(packer, "str_a", strlen("str_a"));
+    msgpack_pack_str(packer, strlen(myobj.str_a));
+    msgpack_pack_str_body(packer, myobj.str_a, strlen(myobj.str_a));
+    msgpack_pack_str(packer, strlen("str_b"));
+    msgpack_pack_str_body(packer, "str_b", strlen("str_b"));
+    msgpack_pack_str(packer, strlen(myobj.str_b));
+    msgpack_pack_str_body(packer, myobj.str_b, strlen(myobj.str_b));
+    msgpack_pack_str(packer, strlen("str_array"));
+    msgpack_pack_str_body(packer, "str_array", strlen("str_array"));
     msgpack_pack_array(packer, no_array_elements);
     for (i = 0; i < no_array_elements; i++) {
-        msgpack_pack_raw(packer, strlen(myobj.str_array[i]));
-        msgpack_pack_raw_body(packer, myobj.str_array[i], strlen(myobj.str_array[i]));
+        msgpack_pack_str(packer, strlen(myobj.str_array[i]));
+        msgpack_pack_str_body(packer, myobj.str_array[i], strlen(myobj.str_array[i]));
     }
     // Finished manual construction
     status = recon_wall_object_finish_mobj(msgobj);

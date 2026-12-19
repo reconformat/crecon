@@ -16,6 +16,9 @@ See also:
 
 crecon builds with CMake 3.20 or later (presets need 3.25) on Linux and Windows, with gcc, clang,
 MinGW-w64 or MSVC. It reads and writes the `wall` format; `meld` support is planned.
+It depends on [msgpack-c](https://github.com/msgpack/msgpack-c) 6 or 7 (the C library): an
+installed copy is used if CMake finds one (set `CMAKE_PREFIX_PATH`), otherwise msgpack-c 7.0.2 is
+downloaded, built and installed with crecon (`-DCRECON_FETCH_MSGPACK=OFF` to forbid that).
 
 ```
 cmake --preset gcc          # or clang, mingw, msvc; add -DBUILD_SHARED_LIBS=ON for a shared library

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef	__cplusplus
 extern "C" {
@@ -115,6 +116,9 @@ extern "C" {
 	* @param 
 	*/
 	void recon_util_int_to_bytes(uint32_t, char*);
+
+	/* Overwrites len bytes of the buffer at position (which must already be written) */
+	int recon_util_sbuffer_overwrite(msgpack_sbuffer*, size_t, const char*, size_t);
 	int recon_util_digits(int);
 
 	/* Whether a msgpack key is exactly the string name (not merely a prefix of it) */

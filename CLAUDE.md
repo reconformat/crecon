@@ -20,11 +20,17 @@ ctest --preset gcc            # wallwritetest + install-consumer
 
 - `CMakeLists.txt` builds one library target `crecon` (alias `crecon::crecon`), static unless
   `BUILD_SHARED_LIBS=ON`. There are no export annotations, so `CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS`
-  makes the DLL. `crecon.h` includes `msgpack.h`, so the msgpack headers are installed beside it
-  (`include/crecon/`) and that directory is the public include path. Installs a CMake package
-  (`find_package(crecon)`, `cmake/creconConfig.cmake.in`) and `crecon.pc`.
+  makes the DLL (and a fetched msgpack-c's). Installs a CMake package (`find_package(crecon)`,
+  `cmake/creconConfig.cmake.in`, which finds msgpack-c) and a relocatable `crecon.pc`
+  (`Requires: msgpack-c`).
+- msgpack-c (the C library, 6.x or 7.x, CMake package and target `msgpack-c`) is a public
+  dependency: `crecon.h` includes `<msgpack.h>` and its API takes `msgpack_packer`/`msgpack_object`.
+  An installed copy is used if found (`CMAKE_PREFIX_PATH`), else 7.0.2 is downloaded and built
+  (FetchContent, `CRECON_FETCH_MSGPACK=ON`, hash pinned) and installed alongside crecon. Executables
+  and DLLs go to `build/<preset>/bin` so tests find both DLLs.
 - Tests in `tests/`: `wallwritetest.c` (white-box, includes `crecon_impl.h`; writes `test.wll`,
-  reads it back, exits non-zero on any `%TEST_FAILED%`), and `install-consumer`
+  reads it back, exits non-zero on any `%TEST_FAILED%`), `str8test.c` (names of 32-255 bytes are
+  written and read as msgpack str 8), and `install-consumer`
   (`tests/consumer/run.cmake`: installs into the build tree, then builds and runs
   `tests/consumer/main.c` with `find_package`).
 - Newer gcc (14+) and clang make implicit function declarations and int-to-pointer assignments
@@ -48,9 +54,12 @@ ctest --preset gcc            # wallwritetest + install-consumer
   (`start_row` / `row_add_*` / `end_row`), reading columns back by scanning entries.
 - `crecon_wall_object.c` - object field entries and nested msgpack objects ("mobj" helpers).
 - `crecon_transform.c` - transform strings and their application.
-- `msgpack/`, `objectc.c`, `unpack.c`, `zone.c`, `vrefbuffer.c`, `version.c` - **vendored
-  msgpack-c 0.5.6** (2013, pre-str/bin spec: packs strings as `raw`, cannot decode `str8` (0xd9)
-  written by modern msgpack libraries).
+- `crecon_util.c` - big-endian lengths, `recon_util_key_is` (exact key match: the key must be a
+  msgpack str), `recon_util_sbuffer_overwrite` (patches an entry's length prefix in place).
+- msgpack-c usage: strings are `msgpack_pack_str`/`_body` and `via.str`; doubles are read from
+  `MSGPACK_OBJECT_FLOAT64` and `FLOAT32` (`via.f64`); `msgpack_unpack_next` returns
+  `MSGPACK_UNPACK_SUCCESS` (2) on success and a negative value on error, so compare, don't test truth.
+  The vendored msgpack-c 0.5.6 was removed in C2 (it wrote strings as raw and could not read str 8).
 
 ## Known defects
 

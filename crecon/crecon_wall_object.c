@@ -98,15 +98,15 @@ recon_status recon_wall_end_field_entry(recon_wall_object obj) {
     }
     msgpack_sbuffer_write(file->buffer, __recon_size_placeholder, 4);
     msgpack_pack_map(file->packer, 1);
-    msgpack_pack_raw(file->packer, strlen(object->name));
-    msgpack_pack_raw_body(file->packer, object->name, strlen(object->name));
+    msgpack_pack_str(file->packer, strlen(object->name));
+    msgpack_pack_str_body(file->packer, object->name, strlen(object->name));
     msgpack_pack_map(file->packer, object->nbufferedfields);
     for (i = 0; i < object->nbufferedfields; i++) {
-        msgpack_pack_raw(file->packer, strlen(object->bufferedfields[i].name));
-        msgpack_pack_raw_body(file->packer, object->bufferedfields[i].name, strlen(object->bufferedfields[i].name));
+        msgpack_pack_str(file->packer, strlen(object->bufferedfields[i].name));
+        msgpack_pack_str_body(file->packer, object->bufferedfields[i].name, strlen(object->bufferedfields[i].name));
         if (object->bufferedfields[i].fieldischar) {
-            msgpack_pack_raw(file->packer, strlen(object->bufferedfields[i].field));
-            msgpack_pack_raw_body(file->packer, object->bufferedfields[i].field, strlen(object->bufferedfields[i].field));
+            msgpack_pack_str(file->packer, strlen(object->bufferedfields[i].field));
+            msgpack_pack_str_body(file->packer, object->bufferedfields[i].field, strlen(object->bufferedfields[i].field));
         } else {
             status = recon_wall_object_get_mobj_data(object->bufferedfields[i].field, &raw_obj_data);
             msgpack_pack_object(file->packer, *(raw_obj_data));
@@ -115,7 +115,7 @@ recon_status recon_wall_end_field_entry(recon_wall_object obj) {
 
     size = file->buffer->size - (file->positionatfieldstart + 4);
     recon_util_int_to_bytes(size, bytes);
-    msgpack_sbuffer_insert(file->buffer, file->positionatfieldstart, bytes, 4);
+    recon_util_sbuffer_overwrite(file->buffer, file->positionatfieldstart, bytes, 4);
     file->currentfield = NULL;
     status = recon_wall_object_update_fields(obj);
     object->nbufferedfields = 0;
@@ -200,7 +200,9 @@ recon_status recon_wall_object_finish_mobj(recon_wall_object_mobj mobj) {
     msgpack_sbuffer *buffer = m_obj->buffer;
     m_obj->msg = malloc(sizeof (msgpack_unpacked));
     msgpack_unpacked_init(m_obj->msg);
-    msgpack_unpack_next(m_obj->msg, buffer->data, buffer->size, NULL);
+    if (msgpack_unpack_next(m_obj->msg, buffer->data, buffer->size, NULL) != MSGPACK_UNPACK_SUCCESS) {
+        return RECON_SERIALIZATION_ERROR;
+    }
     m_obj->data = &(m_obj->msg->data);
     m_obj->finalized = RECON_TRUE;
     return RECON_OK;
@@ -470,27 +472,27 @@ recon_status recon_wall_object_field_visit_elements_key_value(msgpack_object key
     int i = 0;
     msgpack_object_array array;
     //char buffer_string[BUFFER_STRING_SIZE];
-    element->name = (char*)malloc(key.via.raw.size+1);
-    memcpy(element->name, key.via.raw.ptr, key.via.raw.size);
-    element->name[key.via.raw.size] = '\0';
+    element->name = (char*)malloc(key.via.str.size+1);
+    memcpy(element->name, key.via.str.ptr, key.via.str.size);
+    element->name[key.via.str.size] = '\0';
     switch (value.type) {
-        case MSGPACK_OBJECT_RAW:
+        case MSGPACK_OBJECT_STR:
             element->values = (char**) malloc(sizeof(char*));
-            element->values[0] = (char*) malloc(value.via.raw.size+1);
-            memcpy(element->values[0], value.via.raw.ptr, value.via.raw.size);
-            (element->values[0])[value.via.raw.size] = '\0';
+            element->values[0] = (char*) malloc(value.via.str.size+1);
+            memcpy(element->values[0], value.via.str.ptr, value.via.str.size);
+            (element->values[0])[value.via.str.size] = '\0';
             element->novalues = 1;
             break;
         case MSGPACK_OBJECT_ARRAY:
             array = value.via.array;
             element->values = (char**) malloc(array.size*sizeof(char*));
             for (i = 0; i < array.size; i++) {
-                if (array.ptr[i].type != MSGPACK_OBJECT_RAW) {
+                if (array.ptr[i].type != MSGPACK_OBJECT_STR) {
                     return RECON_FIELD_DESERIALIZATION_ERROR;
                 }
-                element->values[i] = (char*)malloc(array.ptr[i].via.raw.size+1);
-                memcpy(element->values[i], array.ptr[i].via.raw.ptr, array.ptr[i].via.raw.size);
-                (element->values[i])[array.ptr[i].via.raw.size] = '\0';
+                element->values[i] = (char*)malloc(array.ptr[i].via.str.size+1);
+                memcpy(element->values[i], array.ptr[i].via.str.ptr, array.ptr[i].via.str.size);
+                (element->values[i])[array.ptr[i].via.str.size] = '\0';
             }
             element->novalues = array.size;
             break;
@@ -570,17 +572,17 @@ recon_status recon_wall_object_read_field(recon_wall_object obj, msgpack_object_
     uint32_t lenstr;
     int index;
     recon_booleantype ischar;
-    lenstr = (fieldmap->ptr)->key.via.raw.size;
+    lenstr = (fieldmap->ptr)->key.via.str.size;
     fieldname = (char*) malloc(lenstr + 1);
-    memcpy(fieldname, (fieldmap->ptr)->key.via.raw.ptr, lenstr);
+    memcpy(fieldname, (fieldmap->ptr)->key.via.str.ptr, lenstr);
     fieldname[lenstr] = '\0';
-    ischar = (fieldmap->ptr)->val.type == MSGPACK_OBJECT_RAW;
+    ischar = (fieldmap->ptr)->val.type == MSGPACK_OBJECT_STR;
     if (!ischar) {
         status = recon_wall_object_new_mobj_from_file(&mobj, &((fieldmap->ptr)->val));
     } else {
-        lenstr = (fieldmap->ptr)->val.via.raw.size;
+        lenstr = (fieldmap->ptr)->val.via.str.size;
         fieldvaluestr = (char*) malloc(lenstr + 1);
-        memcpy(fieldvaluestr, (fieldmap->ptr)->val.via.raw.ptr, lenstr);
+        memcpy(fieldvaluestr, (fieldmap->ptr)->val.via.str.ptr, lenstr);
         fieldvaluestr[lenstr] = '\0';
     }
     if (recon_wall_object_find_field(object, fieldname, &index) != RECON_OK) {

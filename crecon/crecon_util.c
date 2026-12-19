@@ -11,6 +11,14 @@ void recon_util_int_to_bytes(uint32_t i, char* bytes) {
     bytes[3] = i & 0xFF;
 }
 
+int recon_util_sbuffer_overwrite(msgpack_sbuffer* sbuf, size_t position, const char* buf, size_t len) {
+    if (position > sbuf->size || len > sbuf->size - position) {
+        return -1;
+    }
+    memcpy(sbuf->data + position, buf, len);
+    return 0;
+}
+
 void recon_util_tic(void** t) {
     //gettimeofday()
 }
@@ -21,8 +29,8 @@ long recon_util_toc(void* t) {
 
 int recon_util_key_is(msgpack_object key, const char* name) {
     size_t length = strlen(name);
-    return key.type == MSGPACK_OBJECT_RAW && key.via.raw.size == length
-            && (length == 0 || memcmp(key.via.raw.ptr, name, length) == 0);
+    return key.type == MSGPACK_OBJECT_STR && key.via.str.size == length
+            && (length == 0 || memcmp(key.via.str.ptr, name, length) == 0);
 }
 
 int recon_util_digits(int n) {
