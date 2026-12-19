@@ -37,7 +37,9 @@ find_package(crecon 1 REQUIRED)
 target_link_libraries(app PRIVATE crecon::crecon)
 ```
 
-or with pkg-config: `cc app.c $(pkg-config --cflags --libs crecon)`.
+or with pkg-config: `cc app.c $(pkg-config --cflags --libs crecon)`. (`crecon.pc` can be moved with the install,
+but a msgpack-c built by crecon writes its install prefix into `msgpack-c.pc`: for pkg-config, set
+`CMAKE_INSTALL_PREFIX` when configuring rather than `cmake --install --prefix`.)
 
 The format is specified in [recon-spec](https://github.com/reconformat/recon-spec).
 

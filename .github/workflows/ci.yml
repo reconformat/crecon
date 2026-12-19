@@ -26,12 +26,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: lukka/get-cmake@v4.5.1
-      - run: cmake --preset ${{ matrix.compiler }} -DBUILD_SHARED_LIBS=${{ matrix.shared }}
+      # The install prefix is set at configure time: a fetched msgpack-c writes it into msgpack-c.pc
+      - run: cmake --preset ${{ matrix.compiler }} -DBUILD_SHARED_LIBS=${{ matrix.shared }} "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/prefix"
       - run: cmake --build --preset ${{ matrix.compiler }}
       - run: ctest --preset ${{ matrix.compiler }}
       - name: pkg-config
         run: |
-          cmake --install build/${{ matrix.compiler }} --prefix "$RUNNER_TEMP/prefix"
+          cmake --install build/${{ matrix.compiler }}
           export PKG_CONFIG_PATH="$RUNNER_TEMP/prefix/lib/pkgconfig"
           ${{ matrix.compiler }} tests/consumer/main.c $(pkg-config --cflags --libs crecon) -o "$RUNNER_TEMP/consumer"
           cd "$RUNNER_TEMP" && LD_LIBRARY_PATH="$RUNNER_TEMP/prefix/lib" ./consumer
