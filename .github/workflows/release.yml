@@ -58,12 +58,11 @@ jobs:
       - run: cpack --config build/CPackConfig.cmake -D CPACK_PACKAGE_FILE_NAME=$NAME -B dist
       - name: Contents
         run: |
-          cd dist
-          if [ -f "$NAME.zip" ]; then unzip -l "$NAME.zip"; else tar tzf "$NAME.tar.gz"; fi
+          # cmake -E tar lists .zip and .tar.gz alike (Windows' Git Bash has no unzip)
+          cmake -E tar tf dist/$NAME.* | tee contents.txt
           # Every archive carries crecon's licence and msgpack-c's, and bzip2's (compiled in)
           for f in LICENSE LICENSE.msgpack-c NOTICE.msgpack-c LICENSE.bzip2; do
-            if [ -f "$NAME.zip" ]; then unzip -l "$NAME.zip" | grep -q "share/doc/crecon/$f$"; else tar tzf "$NAME.tar.gz" | grep -q "share/doc/crecon/$f$"; fi \
-              || { echo "::error::$f missing from $NAME"; exit 1; }
+            grep -q "share/doc/crecon/$f$" contents.txt || { echo "::error::$f missing from $NAME"; exit 1; }
           done
       - uses: actions/upload-artifact@v7
         with:
