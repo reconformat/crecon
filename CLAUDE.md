@@ -30,14 +30,16 @@ ctest --preset gcc            # wallwritetest + install-consumer
   and DLLs go to `build/<preset>/bin` so tests find both DLLs.
 - Tests in `tests/`: `wallwritetest.c` (white-box, includes `crecon_impl.h`; writes `test.wll`,
   reads it back, exits non-zero on any `%TEST_FAILED%`), `str8test.c` (names of 32-255 bytes are
-  written and read as msgpack str 8), and `install-consumer`
-  (`tests/consumer/run.cmake`: installs into the build tree, then builds and runs
-  `tests/consumer/main.c` with `find_package`).
+  written and read as msgpack str 8), `metatest.c` (metadata of every owner and type round trip),
+  `transformtest.c` (white-box: grammar, `x*s + o`, booleans, integers, writing, a decimal-comma
+  locale when one exists), `fixturetest.c` (recon-spec's wall fixtures, copied byte for byte into
+  `tests/fixtures/` from recon-spec a37d51b, checked against values from their expected.json),
+  and `install-consumer` (`tests/consumer/run.cmake`: installs into the build tree, then builds
+  and runs `tests/consumer/main.c` with `find_package`).
 - Newer gcc (14+) and clang make implicit function declarations and int-to-pointer assignments
   errors: every internal function needs a prototype in `crecon_impl.h`.
 - CI (`.github/workflows/ci.yml`): Linux gcc/clang × static/shared (plus a pkg-config build),
-  Linux clang ASan+UBSan (leak detection off until C3 fixes ownership: rows read back, mobj
-  buffers and transform strings are never freed), Windows MSVC static/shared, Windows MinGW-w64 (MSYS2
+  Linux clang ASan+UBSan (leak detection on), Windows MSVC static/shared, Windows MinGW-w64 (MSYS2
   UCRT64). No macOS (free-plan runners never start).
 - No local CMake on this machine: `pip install cmake` into a venv works; MinGW gcc/clang/ninja are
   in `C:\Tools\mingw64\bin`. ASan does not work with MinGW, so the sanitizer build is Linux only.
@@ -60,20 +62,34 @@ ctest --preset gcc            # wallwritetest + install-consumer
   `MSGPACK_OBJECT_FLOAT64` and `FLOAT32` (`via.f64`); `msgpack_unpack_next` returns
   `MSGPACK_UNPACK_SUCCESS` (2) on success and a negative value on error, so compare, don't test truth.
   The vendored msgpack-c 0.5.6 was removed in C2 (it wrote strings as raw and could not read str 8).
+- Reading: `recon_wall_open` reads the header (`read_header`: absent, nil and `{}` alike, unknown
+  keys ignored, every value type-checked before use) and keeps it, since metadata and names point
+  into it. Entries are read lazily on the first row/field access (`recon_wall_visit_rows`): an
+  incomplete length or entry ends the file (`truncated`), and so does an entry that does not
+  decode to exactly one value or whose rows have the wrong length (`corrupt`); no partial row is
+  kept (CLARIFICATIONS 9). After that check the getters trust the entries.
+- `crecon_wall_meta.c` - metadata. Writing: a `recon_meta_builder` (packed key/value pairs) per
+  owner, made on first use; `recon_wall_finalize` appends it as a map. Reading: the header's maps,
+  looked up with `recon_meta_find*`. Everything definitional (tables, signals, aliases, objects,
+  metadata) is refused with `RECON_ALREADY_FINALIZED` once the header is written; the first row
+  or field entry finalizes.
+- Transforms are parsed once per read (`recon_transform_parse`, own grammar check, numbers
+  converted and written with the locale's decimal point swapped for `.`); an invalid transform
+  makes that alias unreadable (`RECON_INVALID_TRANSFORM`), the rest of the file still reads.
+- Ownership: a wall frees everything it made at close (`wall_free`), also when open fails part way.
+  An mobj passed to `add_field_object`/`add_meta_object` is copied; the caller frees it. Transform
+  strings from `recon_transform_create_*` are the caller's.
 
-## Known defects
+## History
 
-Fixed in C1 because they stopped the round-trip test: `recon_wall_flush` seeked to the start of
-the file before writing (every flush overwrote the header), `recon_wall_create` opened the file in
-text mode (`\n` became `\r\n` on Windows), `wall_file.nrows` was a `size_t` tested `< 0` (rows
-were never read), `recon_wall_visit_rows` rewound after every entry, the row buffer was allocated
-`sizeof(pointer)` bytes, and `wall_file` was not zero-initialised (closing a wall with no objects
-freed a garbage pointer). Still open (C3):
-
-- `recon_wall_add_meta_double/int/string` are declared but not implemented; `fmeta`, `tmeta` and
-  `vmeta` are always written as empty maps.
-- `recon_transform_apply_double` applies affine as `(x + o) * s`; the spec says `x * s + o`.
-- `RECON_TRUE` / `RECON_FALSE` macros include a trailing `;`.
-- Header keys are matched with `memcmp(key, "...", key_size)`, i.e. by prefix of the key.
+C1 fixed what stopped the round-trip test (flush overwrote the header, text-mode fopen, rows never
+read). C3 rewrote the reading side and objects: `get_row_*` always failed (a switch fell through),
+`get_signal_int` was declared but defined as `_integer`, field entries kept only their first field,
+fields read from a file could not be accessed, integer and double fields were written as strings,
+affine was `(x + o)*s`, `""` transforms were written, the header reader rejected unknown keys and
+read an absent `als` uninitialised, tables could not have zero signals, `recon_wall_open` used
+`"ab+"` (creating missing files), rows written before finalize were counted as header, and most
+reads, ownership and leaks were unchecked. Left for C4 (API 2.0): typed handles, growable tables
+instead of up-front counts, int64/float/bool writers and readers, a status-string function.
 
 The work plan for modernising all implementations is in `../PLAN.md`.
