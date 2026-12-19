@@ -1,5 +1,5 @@
 /*
- * bzip2 decompression for compressed melds (CLARIFICATIONS 7), when crecon has bzip2
+ * bzip2 compression and decompression for compressed melds (CLARIFICATIONS 7), when crecon has bzip2
  *
  * Copyright (c) 2026 CAE Tech Limited
  * SPDX-License-Identifier: MIT
@@ -75,6 +75,57 @@ recon_status recon_bunzip2(const char* in, size_t size, char** out, size_t* outs
     return RECON_OK;
 }
 
+/* One stream at the largest block size (900 kB), as pyrecon and Python's bz2 write */
+recon_status recon_bzip2(const char* in, size_t size, char** out, size_t* outsize) {
+    bz_stream s;
+    char* buffer;
+    char* grown;
+    size_t allocated, used = 0, consumed = 0, chunk;
+    int ret;
+    *out = NULL;
+    *outsize = 0;
+    /* bzip2's worst case is about 1% larger than its input, plus 600 bytes */
+    allocated = size + size / 100 + 1024;
+    buffer = (char*) malloc(allocated);
+    if (buffer == NULL) {
+        return RECON_OUT_OF_MEMORY;
+    }
+    memset(&s, 0, sizeof s);
+    if (BZ2_bzCompressInit(&s, 9, 0, 0) != BZ_OK) {
+        free(buffer);
+        return RECON_OUT_OF_MEMORY;
+    }
+    do {
+        if (used == allocated) {
+            allocated *= 2;
+            grown = (char*) realloc(buffer, allocated);
+            if (grown == NULL) {
+                BZ2_bzCompressEnd(&s);
+                free(buffer);
+                return RECON_OUT_OF_MEMORY;
+            }
+            buffer = grown;
+        }
+        chunk = size - consumed < UINT_MAX ? size - consumed : UINT_MAX;
+        s.next_in = (char*) in + consumed;
+        s.avail_in = (unsigned int) chunk;
+        s.next_out = buffer + used;
+        s.avail_out = (unsigned int) (allocated - used < UINT_MAX ? allocated - used : UINT_MAX);
+        /* Finish once the last of the input has been given */
+        ret = BZ2_bzCompress(&s, chunk == size - consumed ? BZ_FINISH : BZ_RUN);
+        consumed += chunk - s.avail_in;
+        used = (size_t) (s.next_out - buffer);
+    } while (ret == BZ_RUN_OK || ret == BZ_FINISH_OK);
+    BZ2_bzCompressEnd(&s);
+    if (ret != BZ_STREAM_END) {
+        free(buffer);
+        return RECON_SERIALIZATION_ERROR;
+    }
+    *out = buffer;
+    *outsize = used;
+    return RECON_OK;
+}
+
 #else
 
 recon_status recon_bunzip2(const char* in, size_t size, char** out, size_t* outsize) {
@@ -83,6 +134,10 @@ recon_status recon_bunzip2(const char* in, size_t size, char** out, size_t* outs
     *out = NULL;
     *outsize = 0;
     return RECON_UNSUPPORTED;
+}
+
+recon_status recon_bzip2(const char* in, size_t size, char** out, size_t* outsize) {
+    return recon_bunzip2(in, size, out, outsize);
 }
 
 #endif

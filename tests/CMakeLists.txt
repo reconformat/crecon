@@ -1,5 +1,5 @@
 # The tests use only the public API (crecon.h)
-foreach(test apitest str8test metatest transformtest fixturetest meldtest)
+foreach(test apitest str8test metatest transformtest fixturetest meldtest meldwritetest)
   add_executable(${test} ${test}.c)
   target_link_libraries(${test} PRIVATE crecon::crecon)
   if(MSVC)
@@ -19,6 +19,8 @@ add_test(NAME metatest COMMAND metatest WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY
 add_test(NAME transformtest COMMAND transformtest WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 # Melds built in memory, and the compressed fixture
 add_test(NAME meldtest COMMAND meldtest ${CMAKE_CURRENT_SOURCE_DIR}/fixtures WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+# The meld writer and wall2meld, with every fixture written again
+add_test(NAME meldwritetest COMMAND meldwritetest ${CMAKE_CURRENT_SOURCE_DIR}/fixtures WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 # The fixtures copied from recon-spec
 add_test(NAME fixturetest COMMAND fixturetest ${CMAKE_CURRENT_SOURCE_DIR}/fixtures WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 # A consumer built against the installed package (find_package and pkg-config)

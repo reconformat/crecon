@@ -15,8 +15,8 @@ See also:
 ## Building
 
 crecon builds with CMake 3.20 or later (presets need 3.25) on Linux and Windows, with gcc, clang,
-MinGW-w64 or MSVC. It reads and writes the `wall` format and reads the `meld` format; writing
-melds is planned.
+MinGW-w64 or MSVC. It reads and writes the `wall` and `meld` formats, and converts walls to
+melds.
 It depends on [msgpack-c](https://github.com/msgpack/msgpack-c) 6 or 7 (the C library): an
 installed copy is used if CMake finds one (set `CMAKE_PREFIX_PATH`), otherwise msgpack-c 7.0.2 is
 downloaded, built and installed with crecon (`-DCRECON_FETCH_MSGPACK=OFF` to forbid that).
@@ -103,8 +103,31 @@ recon_meld_close(meld);
 ```
 
 A variable an interrupted writer left without data gives `RECON_MISSING_DATA`; the others still
-read. `recon-dump FILE` (built with crecon, `CRECON_BUILD_TOOLS`) prints a wall or meld as
-recon-spec's canonical JSON, which recon-spec's `tools/check.py` compares with its fixtures.
+read.
+
+A meld is written in two stages too: declare everything, then write each signal's column once,
+whole (aliases are stored as their signal's data), and each object's fields once. Options
+compress every block with bzip2 and store doubles as float 32:
+
+```c
+recon_meld_options options = {.compress = true, .single = false};
+recon_meld_create("run.mld", &options, &meld);  /* or recon_meld_create_io; options may be NULL */
+recon_meld_add_table(meld, "run", &mtable);
+recon_meld_table_add_signal(mtable, "time");
+recon_meld_table_add_signal(mtable, "x");
+recon_meld_table_add_alias(mtable, "x_mm", "x", "aff(1000,0)");
+recon_meld_table_write_double(mtable, "time", time, n);
+recon_meld_table_write_double(mtable, "x", x, n);
+recon_meld_close(meld);       /* RECON_MISSING_DATA if a signal or object was never written */
+```
+
+The header is rewritten in place at close, so a meld whose writer stopped early still opens (its
+data reads as missing), and there is no 4 GiB limit. `recon_wall2meld(wall, meld, options,
+&skipped)` converts a file, `recon_wall_to_meld` an open wall.
+
+Two tools are built with crecon (`CRECON_BUILD_TOOLS`): `recon-dump FILE` prints a wall or meld
+as recon-spec's canonical JSON, which recon-spec's `tools/check.py` compares with its fixtures;
+`recon-wall2meld [-z] [-s] WALL MELD` converts a wall.
 
 ## Licence
 

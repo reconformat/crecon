@@ -33,6 +33,35 @@ const char* recon_version_string(void) {
     return RECON_XSTR(CRECON_VERSION_MAJOR) "." RECON_XSTR(CRECON_VERSION_MINOR) "." RECON_XSTR(CRECON_VERSION_PATCH);
 }
 
+void recon_pack_value(msgpack_packer* pk, const msgpack_object* o, bool single) {
+    uint32_t i;
+    switch (o->type) {
+        case MSGPACK_OBJECT_FLOAT64:
+            if (single) {
+                msgpack_pack_float(pk, (float) o->via.f64);
+            } else {
+                msgpack_pack_double(pk, o->via.f64);
+            }
+            break;
+        case MSGPACK_OBJECT_ARRAY:
+            msgpack_pack_array(pk, o->via.array.size);
+            for (i = 0; i < o->via.array.size; i++) {
+                recon_pack_value(pk, &(o->via.array.ptr[i]), single);
+            }
+            break;
+        case MSGPACK_OBJECT_MAP:
+            msgpack_pack_map(pk, o->via.map.size);
+            for (i = 0; i < o->via.map.size; i++) {
+                recon_pack_value(pk, &(o->via.map.ptr[i].key), single);
+                recon_pack_value(pk, &(o->via.map.ptr[i].val), single);
+            }
+            break;
+        default:
+            msgpack_pack_object(pk, *o);
+            break;
+    }
+}
+
 bool recon_supports_compression(void) {
 #ifdef CRECON_HAVE_BZIP2
     return true;
