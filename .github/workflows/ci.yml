@@ -37,6 +37,7 @@ jobs:
           cd "$RUNNER_TEMP" && LD_LIBRARY_PATH="$RUNNER_TEMP/prefix/lib" ./consumer
 
   sanitize:
+    # Leak detection is off (CMakePresets.json) until C3 fixes ownership
     name: Linux clang ASan + UBSan
     runs-on: ubuntu-latest
     steps:

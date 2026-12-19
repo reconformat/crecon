@@ -30,7 +30,8 @@ ctest --preset gcc            # wallwritetest + install-consumer
 - Newer gcc (14+) and clang make implicit function declarations and int-to-pointer assignments
   errors: every internal function needs a prototype in `crecon_impl.h`.
 - CI (`.github/workflows/ci.yml`): Linux gcc/clang × static/shared (plus a pkg-config build),
-  Linux clang ASan+UBSan with leak detection, Windows MSVC static/shared, Windows MinGW-w64 (MSYS2
+  Linux clang ASan+UBSan (leak detection off until C3 fixes ownership: rows read back, mobj
+  buffers and transform strings are never freed), Windows MSVC static/shared, Windows MinGW-w64 (MSYS2
   UCRT64). No macOS (free-plan runners never start).
 - No local CMake on this machine: `pip install cmake` into a venv works; MinGW gcc/clang/ninja are
   in `C:\Tools\mingw64\bin`. ASan does not work with MinGW, so the sanitizer build is Linux only.
