@@ -35,10 +35,10 @@
     },
     {
       "name": "msvc",
-      "displayName": "MSVC, Visual Studio generator (Windows)",
+      "displayName": "MSVC cl, Ninja, Debug (Windows, from a Developer Command Prompt)",
       "inherits": "base",
-      "generator": "Visual Studio 17 2022",
-      "architecture": "x64",
+      "generator": "Ninja",
+      "cacheVariables": { "CMAKE_C_COMPILER": "cl", "CMAKE_BUILD_TYPE": "Debug" },
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
     }
   ],
@@ -47,7 +47,7 @@
     { "name": "clang", "configurePreset": "clang" },
     { "name": "sanitize", "configurePreset": "sanitize" },
     { "name": "mingw", "configurePreset": "mingw" },
-    { "name": "msvc", "configurePreset": "msvc", "configuration": "Debug" }
+    { "name": "msvc", "configurePreset": "msvc" }
   ],
   "testPresets": [
     { "name": "base", "hidden": true, "output": { "outputOnFailure": true } },
@@ -63,6 +63,6 @@
       }
     },
     { "name": "mingw", "inherits": "base", "configurePreset": "mingw" },
-    { "name": "msvc", "inherits": "base", "configurePreset": "msvc", "configuration": "Debug" }
+    { "name": "msvc", "inherits": "base", "configurePreset": "msvc" }
   ]
 }

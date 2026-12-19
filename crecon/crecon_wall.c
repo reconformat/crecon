@@ -62,7 +62,7 @@ recon_status recon_wall_open(const char *filename, recon_wall* out) {
     free(header);
     free(header_size);
     free(header_data);
-    wall->currentrowtable = -1;
+    wall->currentrowtable = NULL;
     wall->currentfield = NULL;
     wall->finalized = RECON_TRUE;
     return status;
@@ -99,7 +99,7 @@ recon_status recon_wall_visit_objs(wall_file* wall, msgpack_object_map map) {
     return status;
 }
 
-recon_status recon_wall_visit_object(wall_file* wall, char* name, uint32_t namesize, msgpack_object_map map) {
+recon_status recon_wall_visit_object(wall_file* wall, const char* name, uint32_t namesize, msgpack_object_map map) {
     int i;
     recon_status status = RECON_OK;
     recon_wall_object object;
@@ -130,7 +130,7 @@ recon_status recon_wall_visit_tables(wall_file* wall, msgpack_object_map map) {
     return status;
 }
 
-recon_status recon_wall_visit_table(wall_file* wall, char* name, uint32_t namesize, msgpack_object_map map) {
+recon_status recon_wall_visit_table(wall_file* wall, const char* name, uint32_t namesize, msgpack_object_map map) {
     msgpack_object_array signalsmap;
     msgpack_object_map aliasesmap, tmetamap, vmetamap;
     recon_status status = RECON_OK;
@@ -302,7 +302,7 @@ recon_status recon_wall_create(char* filename, int nTables, int nObjects, recon_
     wall->buffer = msgpack_sbuffer_new();
     wall->packer = msgpack_packer_new(wall->buffer, msgpack_sbuffer_write);
     wall->finalized = RECON_FALSE;
-    wall->currentrowtable = -1;
+    wall->currentrowtable = NULL;
     wall->currentfield = NULL;
     return RECON_OK;
 }

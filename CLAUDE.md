@@ -13,7 +13,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 CMake (3.20+, presets need 3.25):
 
 ```
-cmake --preset gcc            # or clang, mingw (Windows), msvc (Windows, VS 2022), sanitize (clang ASan+UBSan)
+cmake --preset gcc            # or clang, mingw (Windows), msvc (Windows: Ninja + cl, from a Developer Command Prompt), sanitize (clang ASan+UBSan)
 cmake --build --preset gcc
 ctest --preset gcc            # wallwritetest + install-consumer
 ```
@@ -27,6 +27,8 @@ ctest --preset gcc            # wallwritetest + install-consumer
   reads it back, exits non-zero on any `%TEST_FAILED%`), and `install-consumer`
   (`tests/consumer/run.cmake`: installs into the build tree, then builds and runs
   `tests/consumer/main.c` with `find_package`).
+- Newer gcc (14+) and clang make implicit function declarations and int-to-pointer assignments
+  errors: every internal function needs a prototype in `crecon_impl.h`.
 - CI (`.github/workflows/ci.yml`): Linux gcc/clang × static/shared (plus a pkg-config build),
   Linux clang ASan+UBSan with leak detection, Windows MSVC static/shared, Windows MinGW-w64 (MSYS2
   UCRT64). No macOS (free-plan runners never start).

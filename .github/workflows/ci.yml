@@ -56,6 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: lukka/get-cmake@v4.5.1
+      - uses: ilammy/msvc-dev-cmd@v1.13.0
       - run: cmake --preset msvc -DBUILD_SHARED_LIBS=${{ matrix.shared }}
       - run: cmake --build --preset msvc
       - run: ctest --preset msvc

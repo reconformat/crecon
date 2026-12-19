@@ -3,7 +3,7 @@
 recon_status recon_wall_table_start_row(recon_wall_table tab) {
     wall_table* table = (wall_table*) tab;
     wall_file* file = (wall_file*) table->wall;
-    if (file->currentrowtable > -1 ) {
+    if (file->currentrowtable != NULL) {
         return RECON_INCOMPLETE_ROW;
     }
     file->currentrowtable = table;
@@ -109,7 +109,7 @@ recon_status recon_wall_table_end_row(recon_wall_table tab) {
     size = file->buffer->size - (file->positionatrowstart + 4);
     recon_util_int_to_bytes(size, bytes);
     msgpack_sbuffer_insert(file->buffer, file->positionatrowstart, bytes, 4);
-    file->currentrowtable = -1;
+    file->currentrowtable = NULL;
     file->currentrowtablesize = 0;
     file->currentrowwritten = 0;
     free(bytes);
