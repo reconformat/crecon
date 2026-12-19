@@ -2,6 +2,7 @@
  * The MIT License
  *
  * Copyright 2014 CyDesign Limited
+ * Copyright (c) 2026 CAE Tech Limited
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -23,7 +24,8 @@
  */
 
 /*
- * crecon 2: reading and writing recon wall files (recon-spec SPEC.md and CLARIFICATIONS.md).
+ * crecon 2: reading and writing recon wall files, and reading meld files (recon-spec SPEC.md and
+ * CLARIFICATIONS.md).
  *
  * Every function returns a recon_status: RECON_OK (0) or a negative error code, which
  * recon_status_string describes. Handles are opaque: a wall owns its tables and objects, and
@@ -52,6 +54,16 @@
  *     recon_wall_table_n_rows(table, &n);
  *     double* x_mm = malloc(n * sizeof(double));
  *     recon_wall_table_read_double(table, "x_mm", x_mm, n, &n);
+ *
+ * Reading a meld reads only the header, then each column's own bytes when it is asked for:
+ *
+ *     recon_meld* meld;
+ *     recon_meld_table* mtable;
+ *     recon_meld_open("run.mld", &meld);
+ *     recon_meld_find_table(meld, "run", &mtable);
+ *     recon_meld_table_n_rows(mtable, &n);
+ *     recon_meld_table_read_double(mtable, "x_mm", x_mm, n, &n);
+ *     recon_meld_close(meld);
  */
 #ifndef CRECON_H
 #define CRECON_H
@@ -63,7 +75,7 @@
 #include "crecon_export.h"
 
 #define CRECON_VERSION_MAJOR 2
-#define CRECON_VERSION_MINOR 0
+#define CRECON_VERSION_MINOR 1
 #define CRECON_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -79,7 +91,7 @@ extern "C" {
         RECON_NOT_FOUND = -4,
         RECON_WRITE_ERROR = -5,
         RECON_READ_ERROR = -6,
-        /* Not a recon wall file */
+        /* Not a recon file of the kind opened (a wall for recon_wall_open, a meld for recon_meld_open) */
         RECON_WRONG_FILE_TYPE = -7,
         /* The file's msgpack data is not what the format requires */
         RECON_DESERIALIZATION_ERROR = -8,
@@ -100,23 +112,34 @@ extern "C" {
         /* The caller's array is too small; the size needed is given back */
         RECON_BUFFER_TOO_SMALL = -22,
         /* Reading from a wall being written, or writing to one being read */
-        RECON_WRONG_MODE = -23
+        RECON_WRONG_MODE = -23,
+        /* A meld variable or object whose data the file does not hold: its offset is not a number,
+         * as an interrupted writer leaves it (CLARIFICATIONS 6.4) */
+        RECON_MISSING_DATA = -24,
+        /* Compressed meld data, and crecon built without bzip2 (CLARIFICATIONS 7.4) */
+        RECON_UNSUPPORTED = -25
     } recon_status;
 
     /* A description of a status, such as "not found" */
     CRECON_API const char* recon_status_string(recon_status status);
-    /* The library's version, such as "2.0.0" */
+    /* The library's version, such as "2.1.0" */
     CRECON_API const char* recon_version_string(void);
+    /* Whether compressed (bzip2) meld data can be read */
+    CRECON_API bool recon_supports_compression(void);
 
     typedef struct recon_wall recon_wall;
     typedef struct recon_wall_table recon_wall_table;
     typedef struct recon_wall_object recon_wall_object;
     typedef struct recon_meta recon_meta;
     typedef struct recon_packed recon_packed;
+    typedef struct recon_meld recon_meld;
+    typedef struct recon_meld_table recon_meld_table;
+    typedef struct recon_meld_object recon_meld_object;
 
     /*
-     * Where a wall is read from or written to, for callers with their own storage (memory,
-     * network, archive). Offsets are absolute. A wall reads and writes from one thread at a time.
+     * Where a wall or meld is read from or written to, for callers with their own storage
+     * (memory, network, archive). Offsets are absolute. A wall or meld reads and writes from one
+     * thread at a time.
      */
     typedef struct {
         void* context;
@@ -125,7 +148,8 @@ extern "C" {
         int64_t (*read_at)(void* context, uint64_t offset, void* buffer, size_t size);
         /* Writes size bytes at offset: 0, or -1 on error. Needed for writing. */
         int (*write_at)(void* context, uint64_t offset, const void* buffer, size_t size);
-        /* Called once by recon_wall_close, after the last write; may be NULL. 0, or -1 on error. */
+        /* Called once by recon_wall_close or recon_meld_close, after the last write; may be
+         * NULL. 0, or -1 on error. */
         int (*close)(void* context);
     } recon_io;
 
@@ -263,10 +287,64 @@ extern "C" {
     CRECON_API recon_status recon_wall_object_field(recon_wall_object* object, size_t index, const char** name, msgpack_object* value);
     CRECON_API recon_status recon_wall_object_find_field(recon_wall_object* object, const char* name, msgpack_object* value);
 
+    /* MELD FILES (reading)
+     *
+     * A meld holds each variable (signal or alias) and each object as one block, found through its
+     * header, so reading one column reads only that column's bytes. Opening reads the header
+     * alone; names and metadata come from it. Blocks are read and decoded on first use and kept
+     * (aliases of one signal share one) until recon_meld_close. A meld does not record which
+     * variables are aliases (5.3).
+     *
+     * Columns are read as for walls (the conversions above recon_wall_table_read_double), with
+     * two more outcomes: RECON_MISSING_DATA for a variable an interrupted writer left without
+     * data, and RECON_UNSUPPORTED for compressed data when crecon has no bzip2. A block outside
+     * the file, or one that is not an array (a map for an object), is
+     * RECON_DESERIALIZATION_ERROR, and so is a column whose length differs from the table's.
+     */
+    CRECON_API recon_status recon_meld_open(const char* path, recon_meld** meld);
+    /* Opens a meld through callbacks (read_at). The io is copied; its close is called by
+     * recon_meld_close, or here if opening fails. */
+    CRECON_API recon_status recon_meld_open_io(const recon_io* io, recon_meld** meld);
+    /* Closes and frees the meld; NULL is allowed */
+    CRECON_API recon_status recon_meld_close(recon_meld* meld);
+    /* Whether the meld's data blocks are compressed (bzip2) */
+    CRECON_API recon_status recon_meld_is_compressed(recon_meld* meld, bool* compressed);
+    CRECON_API recon_status recon_meld_meta(recon_meld* meld, recon_meta** meta);
+
+    CRECON_API recon_status recon_meld_n_tables(recon_meld* meld, size_t* n);
+    CRECON_API recon_status recon_meld_get_table(recon_meld* meld, size_t index, recon_meld_table** table);
+    CRECON_API recon_status recon_meld_find_table(recon_meld* meld, const char* name, recon_meld_table** table);
+    CRECON_API recon_status recon_meld_table_name(recon_meld_table* table, const char** name);
+    CRECON_API recon_status recon_meld_table_meta(recon_meld_table* table, recon_meta** meta);
+    /* Variables (signals and aliases), in the file's order */
+    CRECON_API recon_status recon_meld_table_n_variables(recon_meld_table* table, size_t* n);
+    /* A variable's name and transform (NULL when none) */
+    CRECON_API recon_status recon_meld_table_variable(recon_meld_table* table, size_t index, const char** name, const char** transform);
+    CRECON_API recon_status recon_meld_table_variable_meta(recon_meld_table* table, const char* variable, recon_meta** meta);
+    /* The number of rows: the length of the first variable with data (0 when none has) */
+    CRECON_API recon_status recon_meld_table_n_rows(recon_meld_table* table, size_t* n);
+    CRECON_API recon_status recon_meld_table_read_double(recon_meld_table* table, const char* variable, double* values, size_t capacity, size_t* n);
+    CRECON_API recon_status recon_meld_table_read_float(recon_meld_table* table, const char* variable, float* values, size_t capacity, size_t* n);
+    CRECON_API recon_status recon_meld_table_read_int64(recon_meld_table* table, const char* variable, int64_t* values, size_t capacity, size_t* n);
+    CRECON_API recon_status recon_meld_table_read_bool(recon_meld_table* table, const char* variable, bool* values, size_t capacity, size_t* n);
+    CRECON_API recon_status recon_meld_table_read_value(recon_meld_table* table, const char* variable, msgpack_object* values, size_t capacity, size_t* n);
+    CRECON_API recon_status recon_meld_table_column_type(recon_meld_table* table, const char* variable, recon_column_type* type);
+
+    CRECON_API recon_status recon_meld_n_objects(recon_meld* meld, size_t* n);
+    CRECON_API recon_status recon_meld_get_object(recon_meld* meld, size_t index, recon_meld_object** object);
+    CRECON_API recon_status recon_meld_find_object(recon_meld* meld, const char* name, recon_meld_object** object);
+    CRECON_API recon_status recon_meld_object_name(recon_meld_object* object, const char** name);
+    CRECON_API recon_status recon_meld_object_meta(recon_meld_object* object, recon_meta** meta);
+    CRECON_API recon_status recon_meld_object_n_fields(recon_meld_object* object, size_t* n);
+    /* A field's name (its bytes, not NUL-terminated; NULL if the key is not a string) and value */
+    CRECON_API recon_status recon_meld_object_field(recon_meld_object* object, size_t index, const char** name, size_t* name_length, msgpack_object* value);
+    CRECON_API recon_status recon_meld_object_find_field(recon_meld_object* object, const char* name, msgpack_object* value);
+
     /* METADATA
      *
-     * Metadata maps keys to values. Each wall, table, variable and object has one; while writing
-     * it can be added to until the header is written (a key once), while reading it can be read.
+     * Metadata maps keys to values. Each wall, meld, table, variable and object has one; while
+     * writing it can be added to until the header is written (a key once), while reading it can
+     * be read.
      */
     CRECON_API recon_status recon_meta_set_double(recon_meta* meta, const char* key, double value);
     CRECON_API recon_status recon_meta_set_int64(recon_meta* meta, const char* key, int64_t value);

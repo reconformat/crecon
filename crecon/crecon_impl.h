@@ -10,7 +10,8 @@
 /* A growable array of n elements of the given size: makes room for one more */
 int recon_grow(void** array, size_t* alloc, size_t n, size_t size);
 
-/* Metadata: written as packed key/value pairs, read from a map in the header */
+/* Metadata: written as packed key/value pairs, read from a map in the header. wall is the
+ * wall it belongs to, or NULL for a meld (read only). */
 struct recon_meta {
     recon_wall* wall;
     msgpack_sbuffer sbuf;
@@ -152,6 +153,77 @@ double recon_transform_double(const recon_transform* t, double x);
 bool recon_transform_bool(const recon_transform* t, bool x);
 /* Numbers and booleans per CLARIFICATIONS 8.2; other values unchanged */
 msgpack_object recon_transform_value(const recon_transform* t, msgpack_object o);
+
+/* Columns: a wall column is one value of each row, a meld column one array */
+typedef struct {
+    const msgpack_object_array* const* rows; /* wall: each row */
+    size_t column;                           /* wall: the value's index in a row */
+    const msgpack_object_array* array;       /* meld: the column */
+    size_t n;
+} recon_column;
+
+void recon_column_read_double(const recon_column* c, const recon_transform* t, double* values);
+void recon_column_read_float(const recon_column* c, const recon_transform* t, float* values);
+void recon_column_read_int64(const recon_column* c, const recon_transform* t, int64_t* values);
+void recon_column_read_bool(const recon_column* c, const recon_transform* t, bool* values);
+void recon_column_read_value(const recon_column* c, const recon_transform* t, msgpack_object* values);
+recon_column_type recon_column_type_of(const recon_column* c, const recon_transform* t);
+double recon_object_to_double(const msgpack_object* o);
+
+/* Meld */
+typedef struct {
+    uint64_t offset, length;
+    bool present; /* false when "i" or "l" is not an unsigned integer (6.4) */
+} recon_block_ref;
+
+/* A block read and decoded */
+typedef struct {
+    uint64_t offset, length;
+    char* data;
+    msgpack_unpacked unpacked;
+} recon_block;
+
+typedef struct {
+    char* name;
+    char* transform; /* NULL for none */
+    recon_block_ref block;
+    recon_meta* meta;
+} recon_meld_variable;
+
+struct recon_meld_table {
+    recon_meld* meld;
+    char* name;
+    recon_meta meta;
+    msgpack_object vmeta;
+    recon_meld_variable* variables;
+    size_t nvariables, avariables;
+};
+
+struct recon_meld_object {
+    recon_meld* meld;
+    char* name;
+    recon_meta meta;
+    recon_block_ref block;
+};
+
+struct recon_meld {
+    recon_io io;
+    char* headerdata;
+    msgpack_unpacked header;
+    uint64_t datastart;
+    bool compressed;
+    recon_meta meta;
+    recon_meld_table** tables;
+    size_t ntables, atables;
+    recon_meld_object** objects;
+    size_t nobjects, aobjects;
+    recon_block** blocks;
+    size_t nblocks, ablocks;
+};
+
+/* bzip2: decompresses every stream in the input into a new buffer; RECON_UNSUPPORTED without
+ * bzip2, RECON_DESERIALIZATION_ERROR if the data is not complete bzip2 */
+recon_status recon_bunzip2(const char* in, size_t size, char** out, size_t* outsize);
 
 /* Strings */
 char* recon_strdup(const char* s);
