@@ -96,8 +96,9 @@ extern "C" {
 		//Field writing variables
 		wall_object* currentfield;
 		size_t positionatfieldstart;
-		// Row reading
-		size_t nrows;
+		// Row reading: nrows is -1 until the entries have been read
+		long nrows;
+		long datastart;
 		recon_wall_row_buffer* rows;
 	} wall_file;
 
@@ -116,6 +117,9 @@ extern "C" {
 	void recon_util_int_to_bytes(uint32_t, char*);
 	int recon_util_digits(int);
 
+	/* Whether a msgpack key is exactly the string name (not merely a prefix of it) */
+	int recon_util_key_is(msgpack_object key, const char* name);
+
 	recon_status recon_wall_free_object(wall_object*);
 	recon_status recon_wall_free_object_field(wall_field*);
 	recon_status recon_wall_object_find_buffered_field(recon_wall_object , const char* , int* );
@@ -129,9 +133,9 @@ extern "C" {
 	recon_status recon_wall_visit_keyvalue(wall_file* , msgpack_object , msgpack_object );
 	recon_status recon_wall_visit_fmeta(wall_file*, msgpack_object_map);
 	recon_status recon_wall_visit_objs(wall_file* , msgpack_object_map );
-	recon_status recon_wall_visit_object(wall_file* , char* , uint32_t , msgpack_object_map );
+	recon_status recon_wall_visit_object(wall_file* , const char* , uint32_t , msgpack_object_map );
 	recon_status recon_wall_visit_tables(wall_file* , msgpack_object_map );
-	recon_status recon_wall_visit_table(wall_file* , char* , uint32_t , msgpack_object_map );
+	recon_status recon_wall_visit_table(wall_file* , const char* , uint32_t , msgpack_object_map );
 	recon_status recon_wall_table_visit_signals(recon_wall_table , msgpack_object_array , uint32_t );
 	recon_status recon_wall_table_visit_aliases(recon_wall_table , msgpack_object_map , uint32_t );
 	recon_status recon_wall_table_visit_alias_fields(msgpack_object_map , char** , char** );
@@ -146,6 +150,9 @@ extern "C" {
 	recon_status recon_wall_row_buffer_destroy(recon_wall_row_buffer* );
         recon_status recon_wall_object_add_field(recon_wall_object obj, const char* name, void* value, recon_booleantype ischar);
         recon_status recon_wall_object_new_mobj_from_file(recon_wall_object_mobj *mobj, msgpack_object *obj_in);
+	recon_status recon_wall_object_field_visit_elements_key_value(msgpack_object key, msgpack_object value, wall_field_element *element);
+	recon_status recon_wall_object_read_field(recon_wall_object obj, msgpack_object_map *fieldmap);
+	recon_status recon_wall_table_find_alias(recon_wall_table tab, const char* name, char** of, char** transform);
 
 #ifdef	__cplusplus
 }

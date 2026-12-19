@@ -546,7 +546,7 @@ recon_status recon_wall_object_get_fields(recon_wall_object obj) {
         switch (object->type) {
             case MSGPACK_OBJECT_MAP:
                 map = object->via.map;
-                if (memcmp(w_object->name, map.ptr->key.via.raw.ptr, map.ptr->key.via.raw.size) == 0) {
+                if (recon_util_key_is(map.ptr->key, w_object->name)) {
                     //Should be a map - entry name will be key
                     if (map.ptr->val.type == MSGPACK_OBJECT_MAP) {
                         status = recon_wall_object_read_field(obj, &(map.ptr->val.via.map));

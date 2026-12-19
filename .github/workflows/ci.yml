@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a PR or branch cancels its runs still queued or running.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# No macOS: on the free plan its jobs queue for over half an hour and are then cancelled unstarted.
+jobs:
+  linux:
+    name: Linux ${{ matrix.compiler }} ${{ matrix.shared == 'ON' && 'shared' || 'static' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        shared: ['OFF', 'ON']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: lukka/get-cmake@v4.5.1
+      - run: cmake --preset ${{ matrix.compiler }} -DBUILD_SHARED_LIBS=${{ matrix.shared }}
+      - run: cmake --build --preset ${{ matrix.compiler }}
+      - run: ctest --preset ${{ matrix.compiler }}
+      - name: pkg-config
+        run: |
+          cmake --install build/${{ matrix.compiler }} --prefix "$RUNNER_TEMP/prefix"
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/prefix/lib/pkgconfig"
+          ${{ matrix.compiler }} tests/consumer/main.c $(pkg-config --cflags --libs crecon) -o "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP" && LD_LIBRARY_PATH="$RUNNER_TEMP/prefix/lib" ./consumer
+
+  sanitize:
+    # Leak detection is off (CMakePresets.json) until C3 fixes ownership
+    name: Linux clang ASan + UBSan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: lukka/get-cmake@v4.5.1
+      - run: cmake --preset sanitize
+      - run: cmake --build --preset sanitize
+      - run: ctest --preset sanitize
+
+  msvc:
+    name: Windows MSVC ${{ matrix.shared == 'ON' && 'shared' || 'static' }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shared: ['OFF', 'ON']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: lukka/get-cmake@v4.5.1
+      - uses: ilammy/msvc-dev-cmd@v1.13.0
+      - run: cmake --preset msvc -DBUILD_SHARED_LIBS=${{ matrix.shared }}
+      - run: cmake --build --preset msvc
+      - run: ctest --preset msvc
+
+  mingw:
+    name: Windows MinGW-w64 gcc
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2.35.0
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - run: cmake --preset mingw
+      - run: cmake --build --preset mingw
+      - run: ctest --preset mingw

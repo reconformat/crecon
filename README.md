@@ -6,9 +6,37 @@ Web and network friendly simulation data formats, C interface.
 Implementation Copyright 2014 CyDesign Limited
 
 See also:
-* Python interface: https://github.com/xogeny/recon
-* Java interface: https://github.com/harmanpa/jrecon
+* Specification and conformance fixtures: https://github.com/reconformat/recon-spec
+* Python interface: https://github.com/reconformat/pyrecon
+* Java interface: https://github.com/reconformat/jrecon
+* TypeScript interface: https://github.com/reconformat/tsrecon
 
+
+## Building
+
+crecon builds with CMake 3.20 or later (presets need 3.25) on Linux and Windows, with gcc, clang,
+MinGW-w64 or MSVC. It reads and writes the `wall` format; `meld` support is planned.
+
+```
+cmake --preset gcc          # or clang, mingw, msvc; add -DBUILD_SHARED_LIBS=ON for a shared library
+cmake --build --preset gcc
+ctest --preset gcc
+cmake --install build/gcc --prefix /usr/local
+```
+
+`cmake --preset sanitize` builds with AddressSanitizer and UndefinedBehaviorSanitizer (clang).
+Without presets: `cmake -S . -B build && cmake --build build && ctest --test-dir build`.
+
+Once installed, use it from CMake:
+
+```cmake
+find_package(crecon 1 REQUIRED)
+target_link_libraries(app PRIVATE crecon::crecon)
+```
+
+or with pkg-config: `cc app.c $(pkg-config --cflags --libs crecon)`.
+
+The format is specified in [recon-spec](https://github.com/reconformat/recon-spec).
 
 # Recon File Format
 

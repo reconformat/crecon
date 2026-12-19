@@ -15,7 +15,7 @@ recon_status recon_wall_open(const char *filename, recon_wall* out) {
         perror("Error opening wall file");
         return RECON_READ_ERROR;
     }
-    *out = (recon_wall) malloc(sizeof (wall_file));
+    *out = (recon_wall) calloc(1, sizeof (wall_file));
     wall = (wall_file*) *out;
     wall->fp = fp;
     rewind(wall->fp);
@@ -31,6 +31,7 @@ recon_status recon_wall_open(const char *filename, recon_wall* out) {
     if (RECON_OK != status) {
         return status;
     }
+    wall->datastart = 18 + (long) *header_size;
     header_data = (char*) malloc(*header_size);
     if (*header_size != fread(header_data, 1, *header_size, wall->fp)) {
         return RECON_READ_ERROR;
@@ -61,20 +62,20 @@ recon_status recon_wall_open(const char *filename, recon_wall* out) {
     free(header);
     free(header_size);
     free(header_data);
-    wall->currentrowtable = -1;
+    wall->currentrowtable = NULL;
     wall->currentfield = NULL;
     wall->finalized = RECON_TRUE;
     return status;
 }
 
 recon_status recon_wall_visit_keyvalue(wall_file* wall, msgpack_object key, msgpack_object value) {
-    if (memcmp(key.via.raw.ptr, "fmeta", key.via.raw.size) == 0) {
+    if (recon_util_key_is(key, "fmeta")) {
         return recon_wall_visit_fmeta(wall, value.via.map);
     }
-    if (memcmp(key.via.raw.ptr, "tabs", key.via.raw.size) == 0) {
+    if (recon_util_key_is(key, "tabs")) {
         return recon_wall_visit_tables(wall, value.via.map);
     }
-    if (memcmp(key.via.raw.ptr, "objs", key.via.raw.size) == 0) {
+    if (recon_util_key_is(key, "objs")) {
         return recon_wall_visit_objs(wall, value.via.map);
     }
     return RECON_OK;
@@ -98,7 +99,7 @@ recon_status recon_wall_visit_objs(wall_file* wall, msgpack_object_map map) {
     return status;
 }
 
-recon_status recon_wall_visit_object(wall_file* wall, char* name, uint32_t namesize, msgpack_object_map map) {
+recon_status recon_wall_visit_object(wall_file* wall, const char* name, uint32_t namesize, msgpack_object_map map) {
     int i;
     recon_status status = RECON_OK;
     recon_wall_object object;
@@ -129,7 +130,7 @@ recon_status recon_wall_visit_tables(wall_file* wall, msgpack_object_map map) {
     return status;
 }
 
-recon_status recon_wall_visit_table(wall_file* wall, char* name, uint32_t namesize, msgpack_object_map map) {
+recon_status recon_wall_visit_table(wall_file* wall, const char* name, uint32_t namesize, msgpack_object_map map) {
     msgpack_object_array signalsmap;
     msgpack_object_map aliasesmap, tmetamap, vmetamap;
     recon_status status = RECON_OK;
@@ -222,7 +223,7 @@ recon_status recon_wall_table_visit_aliases(recon_wall_table table, msgpack_obje
 
 recon_status recon_wall_table_visit_alias_fields(msgpack_object_map map, char** base, char** transform) {
     if (map.size > 0 && map.size <= 2) {
-        if (memcmp(map.ptr[0].key.via.raw.ptr, "s", map.ptr[0].key.via.raw.size) == 0) {
+        if (recon_util_key_is(map.ptr[0].key, "s")) {
             *base = realloc(*base, map.ptr[0].val.via.raw.size + 1);
             memcpy(*base, map.ptr[0].val.via.raw.ptr, map.ptr[0].val.via.raw.size);
             (*base)[map.ptr[0].val.via.raw.size] = '\0';
@@ -231,7 +232,7 @@ recon_status recon_wall_table_visit_alias_fields(msgpack_object_map map, char** 
             return RECON_DESERIALIZATION_ERROR;
         }
         if (map.size == 2) {
-            if (memcmp(map.ptr[1].key.via.raw.ptr, "t", map.ptr[1].key.via.raw.size) == 0) {
+            if (recon_util_key_is(map.ptr[1].key, "t")) {
                 *transform = realloc(*transform, map.ptr[1].val.via.raw.size + 1);
                 memcpy(*transform, map.ptr[1].val.via.raw.ptr, map.ptr[1].val.via.raw.size);
                 (*transform)[map.ptr[1].val.via.raw.size] = '\0';
@@ -249,22 +250,22 @@ recon_status recon_wall_table_visit_alias_fields(msgpack_object_map map, char** 
 recon_status recon_wall_visit_table_elements(msgpack_object_map map, msgpack_object_map* tmeta, msgpack_object_array* signals, msgpack_object_map* aliases, msgpack_object_map* vmeta) {
     uint32_t i;
     for (i = 0; i < map.size; i++) {
-        if (memcmp(map.ptr[i].key.via.raw.ptr, "tmeta", map.ptr[i].key.via.raw.size) == 0) {
+        if (recon_util_key_is(map.ptr[i].key, "tmeta")) {
             //Any restrictions on structure of vals?
             *tmeta = map.ptr[i].val.via.map;
-        } else if (memcmp(map.ptr[i].key.via.raw.ptr, "sigs", map.ptr[i].key.via.raw.size) == 0) {
+        } else if (recon_util_key_is(map.ptr[i].key, "sigs")) {
             //Check the value is an array
             if (map.ptr[i].val.type != MSGPACK_OBJECT_ARRAY) {
                 return RECON_DESERIALIZATION_ERROR;
             }
             *signals = map.ptr[i].val.via.array;
-        } else if (memcmp(map.ptr[i].key.via.raw.ptr, "als", map.ptr[i].key.via.raw.size) == 0) {
+        } else if (recon_util_key_is(map.ptr[i].key, "als")) {
             //Should be a map
             if (map.ptr[i].val.type != MSGPACK_OBJECT_MAP) {
                 return RECON_DESERIALIZATION_ERROR;
             }
             *aliases = map.ptr[i].val.via.map;
-        } else if (memcmp(map.ptr[i].key.via.raw.ptr, "vmeta", map.ptr[i].key.via.raw.size) == 0) {
+        } else if (recon_util_key_is(map.ptr[i].key, "vmeta")) {
             //Should be a map
             if (map.ptr[i].val.type != MSGPACK_OBJECT_MAP) {
                 return RECON_DESERIALIZATION_ERROR;
@@ -281,14 +282,15 @@ recon_status recon_wall_visit_table_elements(msgpack_object_map map, msgpack_obj
 recon_status recon_wall_create(char* filename, int nTables, int nObjects, recon_wall* out) {
     FILE* fp;
     wall_file* wall;
-    *out = (recon_wall) malloc(sizeof (wall_file));
-    fp = fopen(filename, "w");
+    *out = (recon_wall) calloc(1, sizeof (wall_file));
+    fp = fopen(filename, "wb");
     wall = (wall_file*) * out;
     wall->fp = fp;
     wall->nfmeta = 0;
     wall->ntables = nTables;
     wall->nobjects = nObjects;
     wall->nrows = -1;
+    wall->datastart = 0;
     if (nTables > 0) {
         wall->tables = (wall_table*) malloc(nTables * sizeof (wall_table));
     }
@@ -300,7 +302,7 @@ recon_status recon_wall_create(char* filename, int nTables, int nObjects, recon_
     wall->buffer = msgpack_sbuffer_new();
     wall->packer = msgpack_packer_new(wall->buffer, msgpack_sbuffer_write);
     wall->finalized = RECON_FALSE;
-    wall->currentrowtable = -1;
+    wall->currentrowtable = NULL;
     wall->currentfield = NULL;
     return RECON_OK;
 }
@@ -445,7 +447,7 @@ recon_status recon_wall_flush(recon_wall wall) {
     }
     size = file->buffer->size;
     if (size > 0) {
-        if (0 != fseek(file->fp, 0, SEEK_SET) || ferror(file->fp)) {
+        if (0 != fseek(file->fp, 0, SEEK_END) || ferror(file->fp)) {
             return RECON_WRITE_ERROR;
         }
         if (size == fwrite(file->buffer->data, 1, size, file->fp)) {
@@ -506,6 +508,11 @@ recon_status recon_wall_visit_rows(wall_file* file) {
         return status;
     }
     file->nrows = 0;
+    if (0 != fseek(file->fp, file->datastart, SEEK_SET)) {
+        free(sizeindicator);
+        free(row_data);
+        return RECON_READ_ERROR;
+    }
     while (4 == fread(sizeindicator, 1, 4, file->fp)) {
         n = recon_util_bytes_to_int(sizeindicator);
         row_data = (char*) realloc(row_data, n);
@@ -516,7 +523,6 @@ recon_status recon_wall_visit_rows(wall_file* file) {
             row_data = NULL;
             return RECON_READ_ERROR;
         }
-        rewind(file->fp);
         status = recon_wall_row_buffer_append(file->rows, row_data, n);
         if (status != RECON_OK) {
             free(sizeindicator);

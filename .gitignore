@@ -17,9 +17,10 @@
 *.out
 *.app
 
-/crecon/build/
-/crecon/dist/
-/crecon/test.wll
+# CMake build trees (CMakePresets.json puts them in build/)
+/build/
+/out/
+CMakeUserPresets.json
 
 #OS junk files
 [Tt]humbs.db
@@ -61,7 +62,3 @@ ipch/
 
 #Test files
 *.testsettings
-/crecon/build/
-/crecon/dist/
-
-[Nn]bproject/

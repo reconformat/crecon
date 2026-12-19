@@ -19,6 +19,12 @@ long recon_util_toc(void* t) {
     return 0L;
 }
 
+int recon_util_key_is(msgpack_object key, const char* name) {
+    size_t length = strlen(name);
+    return key.type == MSGPACK_OBJECT_RAW && key.via.raw.size == length
+            && (length == 0 || memcmp(key.via.raw.ptr, name, length) == 0);
+}
+
 int recon_util_digits(int n) {
     int count = 1;
     while (n != 0) {
