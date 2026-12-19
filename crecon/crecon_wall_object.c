@@ -1,195 +1,296 @@
 #include "crecon_impl.h"
 
 recon_status recon_wall_add_object(recon_wall wall, const char* name, recon_wall_object* out) {
-    recon_wall_object other;
     wall_object* object;
     wall_file* file = (wall_file*) wall;
+    if (file->finalized) {
+        return RECON_ALREADY_FINALIZED;
+    }
     if (file->ndefinedobjects >= file->nobjects) {
-        // Error
         return RECON_ALREADY_DEFINED;
     }
-    if (recon_wall_find_object(wall, name, &other) == RECON_OK) {
-        // Error
+    if (name == NULL) {
+        return RECON_UNDEFINED;
+    }
+    /* Tables and objects share one namespace (4.1) */
+    if (recon_wall_name_taken(file, name)) {
         return RECON_NAME_NOT_UNIQUE;
     }
     object = &(file->objects[file->ndefinedobjects]);
+    memset(object, 0, sizeof (wall_object));
     object->wall = wall;
-    object->name = (char*) malloc(strlen(name) + 1);
-    object->ndefinedfields = 0;
-    object->sizefields = 10; //Initial size
-    object->fields = (wall_field*) malloc(object->sizefields * sizeof (wall_field));
-    memcpy(object->name, name, strlen(name) + 1);
+    object->name = recon_util_strdup(name);
+    if (object->name == NULL) {
+        return RECON_BUFFER_RESIZE_ERROR;
+    }
     *out = object;
     file->ndefinedobjects++;
     return RECON_OK;
 }
 
+static void free_buffered_fields(wall_object* object) {
+    size_t i;
+    for (i = 0; i < object->nbufferedfields; i++) {
+        free(object->bufferedfields[i].name);
+        msgpack_sbuffer_destroy(&(object->bufferedfields[i].value));
+    }
+    free(object->bufferedfields);
+    object->bufferedfields = NULL;
+    object->nbufferedfields = 0;
+    object->sizebufferedfields = 0;
+}
+
+static void free_field_value(wall_field* field) {
+    size_t i, j;
+    if (field->fieldischar) {
+        free(field->field);
+    } else if (field->field != NULL) {
+        recon_wall_object_free_mobj(field->field);
+    }
+    field->field = NULL;
+    for (i = 0; i < field->nelements; i++) {
+        free(field->elements[i].name);
+        for (j = 0; j < field->elements[i].novalues; j++) {
+            free(field->elements[i].values[j]);
+        }
+        free(field->elements[i].values);
+    }
+    free(field->elements);
+    field->elements = NULL;
+    field->nelements = 0;
+}
+
 recon_status recon_wall_free_object(wall_object* object) {
-    int i;
+    size_t i;
     free(object->name);
     for (i = 0; i < object->ndefinedfields; i++) {
         recon_wall_free_object_field(&(object->fields[i]));
     }
     free(object->fields);
+    free_buffered_fields(object);
+    recon_meta_builder_free(object->meta);
+    memset(object, 0, sizeof (wall_object));
     return RECON_OK;
 }
 
 recon_status recon_wall_free_object_field(wall_field* field) {
     free(field->name);
-    if (field->fieldischar) {
-        free(field->field);
-        field->field = NULL;
-    } else {
-        recon_wall_object_free_mobj(field->field);
-    }
+    field->name = NULL;
+    free_field_value(field);
     return RECON_OK;
 }
 
 recon_status recon_wall_n_objects(recon_wall wall, int* n) {
     wall_file* file = (wall_file*) wall;
-    *n = file->nobjects;
+    *n = (int) file->ndefinedobjects;
     return RECON_OK;
 }
 
 recon_status recon_wall_get_object(recon_wall wall, int n, recon_wall_object* out) {
     wall_file* file = (wall_file*) wall;
-    if (n < 0 || n >= file->ndefinedobjects) {
+    if (n < 0 || (size_t) n >= file->ndefinedobjects) {
         return RECON_UNDEFINED;
     }
-    *out = (recon_wall_object*) &(file->objects[n]);
+    *out = (recon_wall_object) &(file->objects[n]);
     return RECON_OK;
 }
 
 recon_status recon_wall_find_object(recon_wall wall, const char* name, recon_wall_object* out) {
-    int i;
+    size_t i;
     wall_file* file = (wall_file*) wall;
     for (i = 0; i < file->ndefinedobjects; i++) {
         if (strcmp(name, file->objects[i].name) == 0) {
-            *out = (recon_wall_object*) &(file->objects[i]);
+            *out = (recon_wall_object) &(file->objects[i]);
             return RECON_OK;
         }
     }
     return RECON_NOT_FOUND;
 }
 
+/* Writing field entries */
+
 recon_status recon_wall_start_field_entry(recon_wall_object obj) {
     wall_object* object = (wall_object*) obj;
     wall_file* file = (wall_file*) object->wall;
-    if (file->currentfield) {
+    recon_status status;
+    if (file->currentfield != NULL || file->currentrowtable != NULL) {
         return RECON_INCOMPLETE_ROW;
+    }
+    if (file->reading) {
+        return RECON_ALREADY_FINALIZED;
+    }
+    /* The header must be written before the first entry */
+    status = recon_wall_finalize(file);
+    if (status != RECON_OK) {
+        return status;
     }
     file->currentfield = object;
     file->positionatfieldstart = file->buffer->size;
-    object->nbufferedfields = 0;
-    object->sizebufferedfields = 10; //Initial size
-    object->bufferedfields = (wall_field*) malloc(object->sizebufferedfields * sizeof (wall_field));
+    free_buffered_fields(object);
     return RECON_OK;
 }
 
 recon_status recon_wall_end_field_entry(recon_wall_object obj) {
-    int size, i;
-    recon_status status = RECON_OK;
-    char* bytes = (char*) malloc(4);
+    size_t size, i;
+    char bytes[4];
     wall_object* object = (wall_object*) obj;
     wall_file* file = (wall_file*) object->wall;
-    msgpack_object *raw_obj_data;
-    if (object->nbufferedfields <= 0) {
+    if (file->currentfield != object) {
         return RECON_INCOMPLETE_FIELD;
     }
-    msgpack_sbuffer_write(file->buffer, __recon_size_placeholder, 4);
+    if (object->nbufferedfields == 0) {
+        return RECON_INCOMPLETE_FIELD;
+    }
+    msgpack_sbuffer_write(file->buffer, recon_size_placeholder, 4);
     msgpack_pack_map(file->packer, 1);
-    msgpack_pack_str(file->packer, strlen(object->name));
-    msgpack_pack_str_body(file->packer, object->name, strlen(object->name));
+    recon_util_pack_string(file->packer, object->name);
     msgpack_pack_map(file->packer, object->nbufferedfields);
     for (i = 0; i < object->nbufferedfields; i++) {
-        msgpack_pack_str(file->packer, strlen(object->bufferedfields[i].name));
-        msgpack_pack_str_body(file->packer, object->bufferedfields[i].name, strlen(object->bufferedfields[i].name));
-        if (object->bufferedfields[i].fieldischar) {
-            msgpack_pack_str(file->packer, strlen(object->bufferedfields[i].field));
-            msgpack_pack_str_body(file->packer, object->bufferedfields[i].field, strlen(object->bufferedfields[i].field));
-        } else {
-            status = recon_wall_object_get_mobj_data(object->bufferedfields[i].field, &raw_obj_data);
-            msgpack_pack_object(file->packer, *(raw_obj_data));
-        }
+        recon_util_pack_string(file->packer, object->bufferedfields[i].name);
+        msgpack_sbuffer_write(file->buffer, object->bufferedfields[i].value.data, object->bufferedfields[i].value.size);
     }
-
     size = file->buffer->size - (file->positionatfieldstart + 4);
-    recon_util_int_to_bytes(size, bytes);
+    if (size > 0xFFFFFFFFu) {
+        return RECON_SERIALIZATION_ERROR;
+    }
+    recon_util_int_to_bytes((uint32_t) size, bytes);
     recon_util_sbuffer_overwrite(file->buffer, file->positionatfieldstart, bytes, 4);
     file->currentfield = NULL;
-    status = recon_wall_object_update_fields(obj);
-    object->nbufferedfields = 0;
-    object->sizebufferedfields = 0;
-    //TODO: Need to free individual fields too
-    free(object->bufferedfields);
-    object->bufferedfields = NULL;
-    free(bytes);
-    bytes = NULL;
-    return status;
+    free_buffered_fields(object);
+    return RECON_OK;
 }
 
-recon_status recon_wall_object_add_field_string(recon_wall_object obj, const char* name, const char* v) {
-    wall_object* object;
-    int i = 0;
-    object = (wall_object*) obj;
-    //Need to make sure field doesn't already exist in bufferedfields
+recon_status recon_wall_object_find_buffered_field(recon_wall_object obj, const char* name, int* out) {
+    size_t i;
+    wall_object* object = (wall_object*) obj;
+    for (i = 0; i < object->nbufferedfields; i++) {
+        if (strcmp(object->bufferedfields[i].name, name) == 0) {
+            *out = (int) i;
+            return RECON_OK;
+        }
+    }
+    return RECON_NOT_FOUND;
+}
+
+/* A new buffered field of the entry being written: its value is to be packed with *pk */
+static recon_status buffer_field(recon_wall_object obj, const char* name, msgpack_packer* pk) {
+    wall_object* object = (wall_object*) obj;
+    wall_file* file = (wall_file*) object->wall;
+    wall_buffered_field* fields;
+    wall_buffered_field* field;
+    int i;
+    if (file->currentfield != object) {
+        return RECON_INCOMPLETE_FIELD;
+    }
+    if (name == NULL) {
+        return RECON_UNDEFINED;
+    }
     if (recon_wall_object_find_buffered_field(obj, name, &i) == RECON_OK) {
         return RECON_NAME_NOT_UNIQUE;
     }
-    //object->bufferedfields[object->nbufferedfields]->name = (char*)malloc(strlen(v)+1);
-    if (object->nbufferedfields >= object->sizebufferedfields - 1) {
-        object->bufferedfields = (wall_field*) realloc(object->bufferedfields, (object->sizebufferedfields + 10) * sizeof (wall_field));
+    if (object->nbufferedfields >= object->sizebufferedfields) {
+        fields = (wall_buffered_field*) realloc(object->bufferedfields, (object->sizebufferedfields + 10) * sizeof (wall_buffered_field));
+        if (fields == NULL) {
+            return RECON_BUFFER_RESIZE_ERROR;
+        }
+        object->bufferedfields = fields;
+        object->sizebufferedfields += 10;
     }
-    object->bufferedfields[object->nbufferedfields].name = (char*) malloc(strlen(name) + 1);
-    memcpy(object->bufferedfields[object->nbufferedfields].name, name, strlen(name) + 1);
-    object->bufferedfields[object->nbufferedfields].field = (char*) malloc(strlen(v) + 1);
-    memcpy(object->bufferedfields[object->nbufferedfields].field, v, strlen(v) + 1);
-    object->bufferedfields[object->nbufferedfields].fieldischar = RECON_TRUE;
+    field = &(object->bufferedfields[object->nbufferedfields]);
+    field->name = recon_util_strdup(name);
+    if (field->name == NULL) {
+        return RECON_BUFFER_RESIZE_ERROR;
+    }
+    msgpack_sbuffer_init(&(field->value));
+    msgpack_packer_init(pk, &(field->value), msgpack_sbuffer_write);
     object->nbufferedfields++;
     return RECON_OK;
 }
 
+recon_status recon_wall_object_add_field_string(recon_wall_object obj, const char* name, const char* v) {
+    msgpack_packer pk;
+    recon_status status;
+    if (v == NULL) {
+        return RECON_UNDEFINED;
+    }
+    status = buffer_field(obj, name, &pk);
+    if (status == RECON_OK) {
+        recon_util_pack_string(&pk, v);
+    }
+    return status;
+}
+
 recon_status recon_wall_object_add_field_double(recon_wall_object obj, const char* name, double v) {
-    int max_sig_digits = 16;
-    recon_status status = RECON_OK;
-    char *value = (char*) malloc(max_sig_digits + 2);
-    sprintf(value, "%.*g", max_sig_digits, v);
-    status = recon_wall_object_add_field_string(obj, name, value);
-    free(value);
-    value = NULL;
+    msgpack_packer pk;
+    recon_status status = buffer_field(obj, name, &pk);
+    if (status == RECON_OK) {
+        msgpack_pack_double(&pk, v);
+    }
     return status;
 }
 
 recon_status recon_wall_object_add_field_int(recon_wall_object obj, const char* name, int v) {
-    char *value = (char*) malloc(recon_util_digits(v) + 1);
-    recon_status status = RECON_OK;
-    sprintf(value, "%i", v);
-    status = recon_wall_object_add_field_string(obj, name, value);
-    free(value);
-    value = NULL;
+    msgpack_packer pk;
+    recon_status status = buffer_field(obj, name, &pk);
+    if (status == RECON_OK) {
+        msgpack_pack_int(&pk, v);
+    }
     return status;
 }
 
+recon_status recon_wall_object_add_field_boolean(recon_wall_object obj, const char* name, recon_booleantype v) {
+    msgpack_packer pk;
+    recon_status status = buffer_field(obj, name, &pk);
+    if (status == RECON_OK) {
+        if (v) {
+            msgpack_pack_true(&pk);
+        } else {
+            msgpack_pack_false(&pk);
+        }
+    }
+    return status;
+}
+
+recon_status recon_wall_object_add_field_object(recon_wall_object obj, const char* name, recon_wall_object_mobj v) {
+    msgpack_packer pk;
+    msgpack_object* data;
+    recon_status status;
+    if (v == NULL || recon_wall_object_get_mobj_data(v, &data) != RECON_OK) {
+        return RECON_OBJECT_DEFINITION_ERROR;
+    }
+    status = buffer_field(obj, name, &pk);
+    if (status == RECON_OK) {
+        msgpack_pack_object(&pk, *data);
+    }
+    return status;
+}
+
+/* mobj: a msgpack value built with a packer, or referring to a value read from a file */
+
 recon_status recon_wall_object_new_mobj(recon_wall_object_mobj *mobj) {
-    wall_object_mobj *m_obj;
-    m_obj = (wall_object_mobj*) malloc(sizeof (wall_object_mobj));
+    wall_object_mobj *m_obj = (wall_object_mobj*) calloc(1, sizeof (wall_object_mobj));
+    *mobj = NULL;
+    if (m_obj == NULL) {
+        return RECON_OBJECT_DEFINITION_ERROR;
+    }
     m_obj->buffer = msgpack_sbuffer_new();
     m_obj->packer = msgpack_packer_new(m_obj->buffer, msgpack_sbuffer_write);
-    msgpack_sbuffer_init(m_obj->buffer);
-    m_obj->msg = NULL;
-    m_obj->data = NULL;
+    if (m_obj->buffer == NULL || m_obj->packer == NULL) {
+        recon_wall_object_free_mobj(m_obj);
+        return RECON_OBJECT_DEFINITION_ERROR;
+    }
     m_obj->finalized = RECON_FALSE;
     *mobj = (recon_wall_object_mobj) m_obj;
     return RECON_OK;
 }
 
-recon_status recon_wall_object_new_mobj_from_file(recon_wall_object_mobj *mobj, msgpack_object *obj_in) {
-    wall_object_mobj *m_obj;
-    m_obj = (wall_object_mobj*) malloc(sizeof (wall_object_mobj));
-    m_obj->buffer = NULL;
-    m_obj->packer = NULL;
-    m_obj->msg = NULL;
-    m_obj->data = obj_in;
+recon_status recon_wall_object_new_mobj_from_file(recon_wall_object_mobj *mobj, const msgpack_object *obj_in) {
+    wall_object_mobj *m_obj = (wall_object_mobj*) calloc(1, sizeof (wall_object_mobj));
+    *mobj = NULL;
+    if (m_obj == NULL) {
+        return RECON_OBJECT_DEFINITION_ERROR;
+    }
+    m_obj->data = (msgpack_object*) obj_in;
     m_obj->finalized = RECON_TRUE;
     *mobj = (recon_wall_object_mobj) m_obj;
     return RECON_OK;
@@ -197,10 +298,21 @@ recon_status recon_wall_object_new_mobj_from_file(recon_wall_object_mobj *mobj, 
 
 recon_status recon_wall_object_finish_mobj(recon_wall_object_mobj mobj) {
     wall_object_mobj *m_obj = (wall_object_mobj*) mobj;
-    msgpack_sbuffer *buffer = m_obj->buffer;
-    m_obj->msg = malloc(sizeof (msgpack_unpacked));
+    size_t offset = 0;
+    if (m_obj->finalized || m_obj->buffer == NULL) {
+        return RECON_OBJECT_DEFINITION_ERROR;
+    }
+    m_obj->msg = (msgpack_unpacked*) malloc(sizeof (msgpack_unpacked));
+    if (m_obj->msg == NULL) {
+        return RECON_SERIALIZATION_ERROR;
+    }
     msgpack_unpacked_init(m_obj->msg);
-    if (msgpack_unpack_next(m_obj->msg, buffer->data, buffer->size, NULL) != MSGPACK_UNPACK_SUCCESS) {
+    /* Exactly one value must have been packed */
+    if (msgpack_unpack_next(m_obj->msg, m_obj->buffer->data, m_obj->buffer->size, &offset) != MSGPACK_UNPACK_SUCCESS
+            || offset != m_obj->buffer->size) {
+        msgpack_unpacked_destroy(m_obj->msg);
+        free(m_obj->msg);
+        m_obj->msg = NULL;
         return RECON_SERIALIZATION_ERROR;
     }
     m_obj->data = &(m_obj->msg->data);
@@ -210,23 +322,26 @@ recon_status recon_wall_object_finish_mobj(recon_wall_object_mobj mobj) {
 
 recon_status recon_wall_object_free_mobj(recon_wall_object_mobj mobj) {
     wall_object_mobj *m_obj = (wall_object_mobj*) mobj;
-    if (m_obj->buffer) {
-        msgpack_sbuffer_free(m_obj->buffer);
+    if (m_obj == NULL) {
+        return RECON_OK;
     }
     if (m_obj->packer) {
         msgpack_packer_free(m_obj->packer);
     }
+    if (m_obj->buffer) {
+        msgpack_sbuffer_free(m_obj->buffer);
+    }
     if (m_obj->msg) {
+        msgpack_unpacked_destroy(m_obj->msg);
         free(m_obj->msg);
     }
     free(m_obj);
-    m_obj = NULL;
     return RECON_OK;
 }
 
 recon_status recon_wall_object_get_mobj_packer(recon_wall_object_mobj mobj, msgpack_packer **pack) {
     wall_object_mobj *m_obj = (wall_object_mobj*) mobj;
-    if (!m_obj->packer) {
+    if (!m_obj->packer || m_obj->finalized) {
         return RECON_OBJECT_DEFINITION_ERROR;
     }
     *pack = m_obj->packer;
@@ -244,8 +359,7 @@ recon_status recon_wall_object_get_mobj_buffer(recon_wall_object_mobj mobj, msgp
 
 recon_status recon_wall_object_get_mobj_data(recon_wall_object_mobj mobj, msgpack_object **data) {
     wall_object_mobj *m_obj = (wall_object_mobj*) mobj;
-    msgpack_object* msgdata;
-    if (!m_obj->buffer || !m_obj->finalized) {
+    if (!m_obj->finalized || m_obj->data == NULL) {
         return RECON_OBJECT_DEFINITION_ERROR;
     }
     *data = m_obj->data;
@@ -258,337 +372,255 @@ recon_status recon_wall_object_print_mobj(recon_wall_object_mobj mobj) {
         return RECON_NOT_FULLY_DEFINED;
     }
     msgpack_object_print(stdout, *(m_obj->data));
-    printf("\n\n\n************************************************************\n\n\n\n");
+    printf("\n");
     return RECON_OK;
 }
 
-recon_status recon_wall_object_add_field_object(recon_wall_object obj, const char* name, void* v) {
-    recon_status status = RECON_OK;
-    wall_object* object;
-    int i = 0;
-    object = (wall_object*) obj;
-    //Need to make sure field doesn't already exist in bufferedfields
-    if (recon_wall_object_find_buffered_field(obj, name, &i) == RECON_OK) {
-        return RECON_NAME_NOT_UNIQUE;
-    }
-    if (object->nbufferedfields >= object->sizebufferedfields - 1) {
-        object->bufferedfields = (wall_field*) realloc(object->bufferedfields, (object->sizebufferedfields + 10) * sizeof (wall_field));
-    }
-    object->bufferedfields[object->nbufferedfields].name = (char*) malloc(strlen(name) + 1);
-    memcpy(object->bufferedfields[object->nbufferedfields].name, name, strlen(name) + 1);
-    object->bufferedfields[object->nbufferedfields].field = v;
-    object->bufferedfields[object->nbufferedfields].fieldischar = RECON_FALSE;
-    object->nbufferedfields++;
-    return status;
-}
-
-recon_status recon_wall_object_update_fields(recon_wall_object obj) {
-    int i, j;
-    recon_status status = RECON_OK;
-    wall_object* object;
-    object = (wall_object*) obj;
-    for (i = 0; i < object->nbufferedfields; i++) {
-        if (recon_wall_object_find_field(obj, object->bufferedfields[i].name, &j) == RECON_OK) {
-            status = recon_wall_object_update_field_value(obj, j, object->bufferedfields[i].field, object->bufferedfields[i].fieldischar);
-            if (status != RECON_OK) {
-                return status;
-            }
-        } else {
-            status = recon_wall_object_add_field(obj, object->bufferedfields[i].name, object->bufferedfields[i].field, object->bufferedfields[i].fieldischar);
-            if (status != RECON_OK) {
-                return status;
-            }
-        }
-    }
-    return RECON_OK;
-}
-
-recon_status recon_wall_object_add_field(recon_wall_object obj, const char* name, void* value, recon_booleantype ischar) {
-    wall_object* object;
-    object = (wall_object*) obj;
-    if (object->ndefinedfields >= object->sizefields - 1) {
-        object->fields = (wall_field*) realloc(object->fields, (object->sizefields + 10) * sizeof (wall_field));
-        object->sizefields = (object->sizefields + 10);
-    }
-    object->fields[object->ndefinedfields].name = (char*) malloc(strlen(name) + 1);
-    memcpy(object->fields[object->ndefinedfields].name, name, strlen(name) + 1);
-    if (ischar) {
-        object->fields[object->ndefinedfields].field = (char*) malloc(strlen(value) + 1);
-        memcpy(object->fields[object->ndefinedfields].field, value, strlen(value) + 1);
-    } else {
-        object->fields[object->ndefinedfields].field = (wall_object_mobj*) malloc(sizeof (wall_object_mobj));
-        memcpy(object->fields[object->ndefinedfields].field, value, sizeof (wall_object_mobj));
-    }
-    object->fields[object->ndefinedfields].fieldischar = ischar;
-    object->ndefinedfields++;
-    return RECON_OK;
-}
-
-recon_status recon_wall_object_update_field_value(recon_wall_object obj, int i, void* value, recon_booleantype ischar) {
-    wall_object* object;
-    object = (wall_object*) obj;
-    if (i >= object->ndefinedfields) {
-        return RECON_UNDEFINED;
-    }
-    if (ischar) {
-        object->fields[i].field = (char*) realloc(object->fields[i].field, strlen(value) + 1);
-        memcpy(object->fields[i].field, value, strlen(value) + 1);
-    } else {
-        memcpy(object->fields[i].field, value, sizeof (wall_object_mobj));
-    }
-    object->fields[i].fieldischar = ischar;
-    return RECON_OK;
-}
+/* Reading fields */
 
 recon_status recon_wall_object_find_field(recon_wall_object obj, const char* name, int* out) {
-    int i;
-    wall_object* object;
-    object = (wall_object*) obj;
+    size_t i;
+    wall_object* object = (wall_object*) obj;
     for (i = 0; i < object->ndefinedfields; i++) {
         if (strcmp(object->fields[i].name, name) == 0) {
-            *out = i;
+            *out = (int) i;
             return RECON_OK;
         }
     }
     return RECON_NOT_FOUND;
 }
 
-recon_status recon_wall_object_get_field(recon_wall_object obj, int index, recon_wall_object_field *out) {
-    wall_object* object;
-    object = (wall_object*) obj;
-    if (index < 0 || index > object->ndefinedfields) {
-        return RECON_UNDEFINED;
+/* Sets a field to a value from the file, replacing any earlier value (5.1.5) */
+static recon_status set_field(wall_object* object, const msgpack_object* key, const msgpack_object* value) {
+    wall_field* fields;
+    wall_field* field;
+    char* name = recon_util_str_copy(key);
+    int index;
+    recon_status status;
+    if (name == NULL) {
+        /* A field name must be a str (2.1.1) */
+        return RECON_FIELD_DESERIALIZATION_ERROR;
     }
-    *out = (recon_wall_object_field)&(object->fields[index]);
-    return RECON_OK;
-}
-
-recon_status recon_wall_object_get_n_fields(recon_wall_object obj, int *n) {
-    wall_object* object;
-    object = (wall_object*) obj;
-    *n = object->ndefinedfields;
-    return RECON_OK;
-}
-
-recon_status recon_wall_object_get_field_name(recon_wall_object_field field, char **name) {
-    wall_field* wf;
-    wf = (wall_field*) field;
-    *name = wf->name;
-    return RECON_OK;
-}
-
-recon_status recon_wall_object_extract_field_value_element(recon_wall_object_field_element elem, char **name, char ***values, int *no_values) {
-    wall_field_element *element = (wall_field_element*) elem;
-    *name = element->name;
-    *values = element->values;
-    *no_values = element->novalues;
-    return RECON_OK;
-}
-
-recon_status recon_wall_object_get_field_value_n_elements(recon_wall_object_field field, int *n) {
-    wall_field *wf = (wall_field*) field;
-    *n = wf->nelements;
-    return RECON_OK;
-}
-
-recon_status recon_wall_object_get_field_value_element(recon_wall_object_field field, int i, recon_wall_object_field_element *elem) {
-    recon_status status = RECON_OK;
-    wall_field *wf = (wall_field*) field;
-    if (i < 0 || i > wf->nelements) {
-        return RECON_UNDEFINED;
+    if (recon_wall_object_find_field(object, name, &index) == RECON_OK) {
+        field = &(object->fields[index]);
+        free(name);
+        free_field_value(field);
+    } else {
+        if (object->ndefinedfields >= object->sizefields) {
+            fields = (wall_field*) realloc(object->fields, (object->sizefields + 10) * sizeof (wall_field));
+            if (fields == NULL) {
+                free(name);
+                return RECON_BUFFER_RESIZE_ERROR;
+            }
+            object->fields = fields;
+            object->sizefields += 10;
+        }
+        field = &(object->fields[object->ndefinedfields++]);
+        memset(field, 0, sizeof (wall_field));
+        field->name = name;
     }
-    *elem = (recon_wall_object_field_element)&(wf->elements[i]);
+    field->fieldischar = value->type == MSGPACK_OBJECT_STR ? RECON_TRUE : RECON_FALSE;
+    if (field->fieldischar) {
+        field->field = recon_util_str_copy(value);
+        status = field->field == NULL ? RECON_BUFFER_RESIZE_ERROR : RECON_OK;
+    } else {
+        status = recon_wall_object_new_mobj_from_file(&(field->field), value);
+    }
     return status;
 }
 
-recon_status recon_wall_object_find_field_value_element(recon_wall_object_field field, const char *name, recon_wall_object_field_element *elem) {
-    int i = 0;
-    wall_field *wf = (wall_field*) field;
-    wall_field_element *elements = wf->elements;
-    for (i = 0; i < wf->nelements; i++) {
-        if (strcmp(elements[i].name, name) == 0) {
-            *elem = (recon_wall_object_field_element)&(wf->elements[i]);
-            return RECON_OK;
-        }
-    }
-    return RECON_NOT_FOUND;
-}
-
-recon_status recon_wall_object_parse_field_value_elements(recon_wall_object_field field) {
-    recon_status status = RECON_OK;
-    wall_object_mobj *mobj;
-    msgpack_object_kv* p;
-    msgpack_object_kv* pend;
-    msgpack_object_map map;
-    int n = 0, size_elements = 10;     //Initial size
-    wall_field *wf = (wall_field*) field;
-    wall_field_element *buffer_element;
-    wall_field_element *elements;
-    if (wf->fieldischar) {
-        //Can use recon_wall_object_get_field_value
-        wf->nelements = 1;
-        return RECON_SCALAR_FIELD_VALUE;
-    }
-    mobj = (wall_object_mobj*)wf->field;
-    if (mobj->data->type != MSGPACK_OBJECT_MAP) {
-        return RECON_SCALAR_FIELD_VALUE;
-    }   
-    elements = (wall_field_element*)malloc(size_elements*sizeof(wall_field_element));
-    buffer_element = (wall_field_element*)malloc(sizeof(wall_field_element));
-    map = mobj->data->via.map;
-    if (map.size != 0) {
-        if (n > size_elements-1) {
-            size_elements *=2;
-            elements = (wall_field_element*)realloc(elements, size_elements*sizeof(wall_field_element));
-        }
-        p = map.ptr;
-        status = recon_wall_object_field_visit_elements_key_value(p->key, p->val, buffer_element);
+recon_status recon_wall_object_read_field(recon_wall_object obj, const msgpack_object_map *fieldmap) {
+    uint32_t i;
+    recon_status status;
+    for (i = 0; i < fieldmap->size; i++) {
+        status = set_field((wall_object*) obj, &(fieldmap->ptr[i].key), &(fieldmap->ptr[i].val));
         if (status != RECON_OK) {
             return status;
         }
-        memcpy(&(elements[n]), buffer_element, sizeof(wall_field_element));
-        n++;
-        ++p;
-        pend = map.ptr + map.size;
-        for (; p < pend; ++p) {
-            status = recon_wall_object_field_visit_elements_key_value(p->key, p->val, buffer_element);
-            if (status != RECON_OK) {
-                return status;
-            }
-            memcpy(&(elements[n]), buffer_element, sizeof(wall_field_element));
-            n++;
-        }
     }
-    wf->nelements = n;
-    wf->elements = elements;
-    free(buffer_element);
-    return status;
-}
-
-
-#define BUFFER_STRING_SIZE 200
-recon_status recon_wall_object_field_visit_elements_key_value(msgpack_object key, msgpack_object value, wall_field_element *element) {
-    recon_status status = RECON_OK;
-    int i = 0;
-    msgpack_object_array array;
-    //char buffer_string[BUFFER_STRING_SIZE];
-    element->name = (char*)malloc(key.via.str.size+1);
-    memcpy(element->name, key.via.str.ptr, key.via.str.size);
-    element->name[key.via.str.size] = '\0';
-    switch (value.type) {
-        case MSGPACK_OBJECT_STR:
-            element->values = (char**) malloc(sizeof(char*));
-            element->values[0] = (char*) malloc(value.via.str.size+1);
-            memcpy(element->values[0], value.via.str.ptr, value.via.str.size);
-            (element->values[0])[value.via.str.size] = '\0';
-            element->novalues = 1;
-            break;
-        case MSGPACK_OBJECT_ARRAY:
-            array = value.via.array;
-            element->values = (char**) malloc(array.size*sizeof(char*));
-            for (i = 0; i < array.size; i++) {
-                if (array.ptr[i].type != MSGPACK_OBJECT_STR) {
-                    return RECON_FIELD_DESERIALIZATION_ERROR;
-                }
-                element->values[i] = (char*)malloc(array.ptr[i].via.str.size+1);
-                memcpy(element->values[i], array.ptr[i].via.str.ptr, array.ptr[i].via.str.size);
-                (element->values[i])[array.ptr[i].via.str.size] = '\0';
-            }
-            element->novalues = array.size;
-            break;
-    }
-    return status;
-}
-
-recon_status recon_wall_object_get_field_value(recon_wall_object_field field, void **value) {
-    wall_field* wf;
-    wf = (wall_field*) field;
-    *value = wf->field;
     return RECON_OK;
-}
-
-recon_status recon_wall_object_get_field_ischar(recon_wall_object_field field, recon_booleantype *ischar) {
-    wall_field* wf;
-    wf = (wall_field*) field;
-    *ischar = wf->fieldischar;
-    return RECON_OK;
-}
-
-recon_status recon_wall_object_find_buffered_field(recon_wall_object obj, const char* name, int* out) {
-    int i;
-    wall_object* object;
-    object = (wall_object*) obj;
-    for (i = 0; i < object->nbufferedfields; i++) {
-        if (strcmp(object->bufferedfields[i].name, name) == 0) {
-            *out = i;
-            return RECON_OK;
-        }
-    }
-    return RECON_NOT_FOUND;
 }
 
 recon_status recon_wall_object_get_fields(recon_wall_object obj) {
-    recon_status status = RECON_OK;
-    wall_object* w_object = (wall_object*) obj;
-    wall_file* file = (wall_file*) w_object->wall;
-    msgpack_object* object;
-    msgpack_object_map map;
-    int i;
-    if (file->nrows < 0) {
+    recon_status status;
+    wall_object* object = (wall_object*) obj;
+    wall_file* file = (wall_file*) object->wall;
+    const msgpack_object* entry;
+    size_t i, f;
+    uint32_t k;
+    if (file->rows == NULL) {
         status = recon_wall_visit_rows(file);
         if (status != RECON_OK) {
             return status;
         }
     }
-    for (i = 0; i < file->nrows; i++) {
-        status = recon_wall_row_buffer_get_object(file->rows, i, &object);
-        if (status != RECON_OK) {
-            return status;
-        }
-        switch (object->type) {
-            case MSGPACK_OBJECT_MAP:
-                map = object->via.map;
-                if (recon_util_key_is(map.ptr->key, w_object->name)) {
-                    //Should be a map - entry name will be key
-                    if (map.ptr->val.type == MSGPACK_OBJECT_MAP) {
-                        status = recon_wall_object_read_field(obj, &(map.ptr->val.via.map));
-                        if (status != RECON_OK) {
-                            return status;
-                        }
-                    }
+    /* Start again, so that calling this twice gives the same fields */
+    for (f = 0; f < object->ndefinedfields; f++) {
+        recon_wall_free_object_field(&(object->fields[f]));
+    }
+    object->ndefinedfields = 0;
+    for (i = 0; i < file->rows->size; i++) {
+        entry = &(file->rows->data[i].unpacked->data);
+        for (k = 0; k < entry->via.map.size; k++) {
+            /* Checked when the entries were read: the value under an object's name is a map */
+            if (recon_util_key_is(entry->via.map.ptr[k].key, object->name)) {
+                status = recon_wall_object_read_field(obj, &(entry->via.map.ptr[k].val.via.map));
+                if (status != RECON_OK) {
+                    return status;
                 }
-                break;
+            }
         }
     }
     return RECON_OK;
 }
 
-recon_status recon_wall_object_read_field(recon_wall_object obj, msgpack_object_map *fieldmap) {
-    recon_status status = RECON_OK;
+recon_status recon_wall_object_get_field(recon_wall_object obj, int index, recon_wall_object_field *out) {
     wall_object* object = (wall_object*) obj;
-    recon_wall_object_mobj mobj;
-    char *fieldname;
-    char *fieldvaluestr;
-    uint32_t lenstr;
-    int index;
-    recon_booleantype ischar;
-    lenstr = (fieldmap->ptr)->key.via.str.size;
-    fieldname = (char*) malloc(lenstr + 1);
-    memcpy(fieldname, (fieldmap->ptr)->key.via.str.ptr, lenstr);
-    fieldname[lenstr] = '\0';
-    ischar = (fieldmap->ptr)->val.type == MSGPACK_OBJECT_STR;
-    if (!ischar) {
-        status = recon_wall_object_new_mobj_from_file(&mobj, &((fieldmap->ptr)->val));
-    } else {
-        lenstr = (fieldmap->ptr)->val.via.str.size;
-        fieldvaluestr = (char*) malloc(lenstr + 1);
-        memcpy(fieldvaluestr, (fieldmap->ptr)->val.via.str.ptr, lenstr);
-        fieldvaluestr[lenstr] = '\0';
+    if (index < 0 || (size_t) index >= object->ndefinedfields) {
+        return RECON_UNDEFINED;
     }
-    if (recon_wall_object_find_field(object, fieldname, &index) != RECON_OK) {
-        status = recon_wall_object_add_field(object, fieldname, ischar ? fieldvaluestr : mobj, ischar);
-    } else {
-        status = recon_wall_object_update_field_value(object, index, ischar ? fieldvaluestr : mobj, ischar);
+    *out = (recon_wall_object_field) &(object->fields[index]);
+    return RECON_OK;
+}
+
+recon_status recon_wall_object_get_n_fields(recon_wall_object obj, int *n) {
+    wall_object* object = (wall_object*) obj;
+    *n = (int) object->ndefinedfields;
+    return RECON_OK;
+}
+
+recon_status recon_wall_object_get_field_name(recon_wall_object_field field, char **name) {
+    *name = ((wall_field*) field)->name;
+    return RECON_OK;
+}
+
+recon_status recon_wall_object_get_field_value(recon_wall_object_field field, void **value) {
+    *value = ((wall_field*) field)->field;
+    return RECON_OK;
+}
+
+recon_status recon_wall_object_get_field_ischar(recon_wall_object_field field, recon_booleantype *ischar) {
+    *ischar = ((wall_field*) field)->fieldischar;
+    return RECON_OK;
+}
+
+/* Field elements: a map-valued field split into its keys, each with its string value or
+ * array of string values */
+
+recon_status recon_wall_object_extract_field_value_element(recon_wall_object_field_element elem, char **name, char ***values, int *no_values) {
+    wall_field_element *element = (wall_field_element*) elem;
+    *name = element->name;
+    *values = element->values;
+    *no_values = (int) element->novalues;
+    return RECON_OK;
+}
+
+recon_status recon_wall_object_get_field_value_n_elements(recon_wall_object_field field, int *n) {
+    *n = (int) ((wall_field*) field)->nelements;
+    return RECON_OK;
+}
+
+recon_status recon_wall_object_get_field_value_element(recon_wall_object_field field, int i, recon_wall_object_field_element *elem) {
+    wall_field *wf = (wall_field*) field;
+    if (i < 0 || (size_t) i >= wf->nelements) {
+        return RECON_UNDEFINED;
     }
-    return status;
+    *elem = (recon_wall_object_field_element) &(wf->elements[i]);
+    return RECON_OK;
+}
+
+recon_status recon_wall_object_find_field_value_element(recon_wall_object_field field, const char *name, recon_wall_object_field_element *elem) {
+    size_t i;
+    wall_field *wf = (wall_field*) field;
+    for (i = 0; i < wf->nelements; i++) {
+        if (strcmp(wf->elements[i].name, name) == 0) {
+            *elem = (recon_wall_object_field_element) &(wf->elements[i]);
+            return RECON_OK;
+        }
+    }
+    return RECON_NOT_FOUND;
+}
+
+static void free_element(wall_field_element* element) {
+    size_t j;
+    free(element->name);
+    for (j = 0; j < element->novalues; j++) {
+        free(element->values[j]);
+    }
+    free(element->values);
+}
+
+/* One key of a map-valued field: strings and arrays of strings are kept, other values have no
+ * strings */
+static recon_status visit_element(const msgpack_object* key, const msgpack_object* value, wall_field_element *element) {
+    uint32_t i;
+    const msgpack_object_array* array;
+    memset(element, 0, sizeof (wall_field_element));
+    element->name = recon_util_str_copy(key);
+    if (element->name == NULL) {
+        return RECON_FIELD_DESERIALIZATION_ERROR;
+    }
+    if (value->type == MSGPACK_OBJECT_STR) {
+        element->values = (char**) malloc(sizeof (char*));
+        if (element->values == NULL) {
+            free_element(element);
+            return RECON_BUFFER_RESIZE_ERROR;
+        }
+        element->values[0] = recon_util_str_copy(value);
+        element->novalues = 1;
+    } else if (value->type == MSGPACK_OBJECT_ARRAY) {
+        array = &(value->via.array);
+        element->values = (char**) calloc(array->size + 1, sizeof (char*));
+        if (element->values == NULL) {
+            free_element(element);
+            return RECON_BUFFER_RESIZE_ERROR;
+        }
+        for (i = 0; i < array->size; i++) {
+            if (array->ptr[i].type != MSGPACK_OBJECT_STR) {
+                free_element(element);
+                return RECON_FIELD_DESERIALIZATION_ERROR;
+            }
+            element->values[i] = recon_util_str_copy(&(array->ptr[i]));
+            element->novalues = i + 1;
+        }
+    }
+    return RECON_OK;
+}
+
+recon_status recon_wall_object_parse_field_value_elements(recon_wall_object_field field) {
+    recon_status status;
+    wall_field *wf = (wall_field*) field;
+    const msgpack_object* data;
+    wall_field_element *elements;
+    uint32_t i;
+    size_t j;
+    if (wf->fieldischar) {
+        //Can use recon_wall_object_get_field_value
+        return RECON_SCALAR_FIELD_VALUE;
+    }
+    data = ((wall_object_mobj*) wf->field)->data;
+    if (data->type != MSGPACK_OBJECT_MAP) {
+        return RECON_SCALAR_FIELD_VALUE;
+    }
+    elements = (wall_field_element*) calloc(data->via.map.size + 1, sizeof (wall_field_element));
+    if (elements == NULL) {
+        return RECON_BUFFER_RESIZE_ERROR;
+    }
+    for (i = 0; i < data->via.map.size; i++) {
+        status = visit_element(&(data->via.map.ptr[i].key), &(data->via.map.ptr[i].val), &(elements[i]));
+        if (status != RECON_OK) {
+            for (j = 0; j < i; j++) {
+                free_element(&(elements[j]));
+            }
+            free(elements);
+            return status;
+        }
+    }
+    for (j = 0; j < wf->nelements; j++) {
+        free_element(&(wf->elements[j]));
+    }
+    free(wf->elements);
+    wf->elements = elements;
+    wf->nelements = data->via.map.size;
+    return RECON_OK;
 }

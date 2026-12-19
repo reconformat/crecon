@@ -98,6 +98,8 @@ recon_status test1_write_mobj_field(recon_wall_object object) {
         return status;
     }
     status = recon_wall_end_field_entry(object);
+    /* The field holds a copy */
+    recon_wall_object_free_mobj(msgobj);
     free(myobj.str_a);
     free(myobj.str_b);
     for (i = 0; i < no_array_elements; i++) {
@@ -109,7 +111,6 @@ recon_status test1_write_mobj_field(recon_wall_object object) {
 
 recon_status test1_read_myobj(recon_wall_object object) {
     int fieldindex = -1, noelements = 0, i = 0, j = 0, len_array = 0;
-    comp_object myobj;
     recon_booleantype isstring;
     recon_wall_object_mobj msgobj;
     recon_wall_object_field field;
@@ -141,8 +142,12 @@ recon_status test1_read_myobj(recon_wall_object object) {
         if (status != RECON_OK) {
             return status;
         }
+        status = recon_wall_object_get_field_value_n_elements(field, &noelements);
+        if (status != RECON_OK || noelements != 3) {
+            return RECON_FIELD_DESERIALIZATION_ERROR;
+        }
         for (i = 0; i < noelements; i++) {
-            status = status = recon_wall_object_get_field_value_element(field, i, &elem);
+            status = recon_wall_object_get_field_value_element(field, i, &elem);
             if (status != RECON_OK) {
                 return status;
             }
@@ -163,7 +168,11 @@ recon_status test1_read_myobj(recon_wall_object object) {
 
 void test1() {
     int i, j;
-    char* signalname, *aliasname, *transform, *signalnamegot, *aliasnamegot;
+    char* signalname, *aliasname, *transform;
+    void* value;
+    msgpack_object* data;
+    recon_wall_object_field field;
+    recon_booleantype ischar;
     char* fieldname;
     recon_status status;
     recon_wall wall;
@@ -341,8 +350,7 @@ void test1() {
         }
     }
 
-    /* The alias is aff(-1, 1) of variable1; its values are not checked until C3 fixes affine
-     * (crecon computes (x + o) * s, the spec x * s + o) */
+    /* The alias is aff(-1,1) of variable1: x * -1 + 1 */
     status = recon_wall_table_get_signal_double(table2, "1elbairav", signal);
     if (status != RECON_OK) {
         failures++;
@@ -350,7 +358,11 @@ void test1() {
         return;
     }
     for (i = 0; i < nrows2; i++) {
-        fprintf(stderr, "%f,", signal[i]);
+        if (signal[i] != -1.0) {
+            failures++;
+            printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=1elbairav row %i is %f, not -1\n", i, signal[i]);
+            return;
+        }
     }
 
     status = recon_wall_find_object(wall2, "object1", &object2);
@@ -365,11 +377,28 @@ void test1() {
         printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to find object in file\n");
         return;
     }
-    status = recon_wall_object_find_field(object2, "field0", &fieldindex);
-    if (status != RECON_OK) {
-        failures++;
-        printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Failed to find field\n");
-        return;
+    /* Each field was written in its own entry, as an integer */
+    for (i = 0; i < nfields; i++) {
+        char name[32];
+        sprintf(name, "field%i", i);
+        status = recon_wall_object_find_field(object2, name, &fieldindex);
+        if (status == RECON_OK) {
+            status = recon_wall_object_get_field(object2, fieldindex, &field);
+        }
+        if (status == RECON_OK) {
+            status = recon_wall_object_get_field_ischar(field, &ischar);
+        }
+        if (status == RECON_OK) {
+            status = recon_wall_object_get_field_value(field, &value);
+        }
+        if (status == RECON_OK && !ischar) {
+            status = recon_wall_object_get_mobj_data(value, &data);
+        }
+        if (status != RECON_OK || ischar || data->type != MSGPACK_OBJECT_POSITIVE_INTEGER || data->via.u64 != (uint64_t) i) {
+            failures++;
+            printf("%%TEST_FAILED%% time=0 testname=test1 (wallwritetest) message=Field %s is not the integer %i\n", name, i);
+            return;
+        }
     }
     status = test1_read_myobj(object2);
     if (status != RECON_OK) {
@@ -389,7 +418,7 @@ void test1() {
 void test2() {
     uint32_t i;
     unsigned char* a = (unsigned char*) malloc(8);
-    recon_util_int_to_bytes(22, a + 4);
+    recon_util_int_to_bytes(22, (char*) a + 4);
     i = recon_util_bytes_to_int(a + 4);
     free(a);
     if (i != 22) {
