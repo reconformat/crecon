@@ -1,6 +1,8 @@
 /*
  * The meld writer and wall to meld conversion: every value type, aliases, metadata, objects,
- * float 32 storage, compression, missing data, a writer stopped before close, the errors, and,
+ * float 32 storage, compression (gzip through 2.1's options and 2.2's, bzip2), the shuffle
+ * filter (which columns get it, aliases, the header shortened and padded), missing data, a
+ * writer stopped before close, the errors, and,
  * with the fixtures directory as argument, every meld fixture written again and every wall
  * fixture converted, read back value for value.
  *
@@ -78,6 +80,18 @@ static recon_meld* create(memory* m, bool compress, bool single) {
     options.compress = compress;
     options.single = single;
     CHECK_OK(recon_meld_create_io(&io, &options, &meld));
+    return meld;
+}
+
+static recon_meld* create_ex(memory* m, recon_codec codec, bool shuffle, bool single) {
+    recon_meld* meld = NULL;
+    recon_meld_write_options options;
+    recon_io io = memory_io(m);
+    recon_meld_write_options_init(&options);
+    options.codec = codec;
+    options.shuffle = shuffle;
+    options.single = single;
+    CHECK_OK(recon_meld_create_io_ex(&io, &options, &meld));
     return meld;
 }
 
@@ -279,7 +293,7 @@ static void every_type(bool compress, bool single) {
 
 /* MISSING DATA AND STOPPED WRITERS */
 
-static void missing(void) {
+static void missing(bool compress) {
     memory m, snapshot;
     recon_meld* meld;
     recon_meld_table* table;
@@ -290,7 +304,7 @@ static void missing(void) {
     size_t n;
 
     memory_init(&m);
-    meld = create(&m, false, false);
+    meld = create(&m, compress, false);
     if (meld == NULL) {
         return;
     }
@@ -426,15 +440,25 @@ static void errors(void) {
     }
     free(m.data);
 
-    /* No bzip2: compression refused up front */
-    if (!recon_supports_compression()) {
-        recon_meld_options options = {true, false};
+    /* No bzip2: bzip2 refused up front; a codec that is not one, always */
+    {
+        recon_meld_write_options options;
         recon_io io;
         memory_init(&m);
         io = memory_io(&m);
+        recon_meld_write_options_init(&options);
+        options.codec = RECON_CODEC_UNKNOWN;
         meld = (recon_meld*) &m;
-        CHECK_STATUS(recon_meld_create_io(&io, &options, &meld), RECON_UNSUPPORTED);
+        CHECK_STATUS(recon_meld_create_io_ex(&io, &options, &meld), RECON_INVALID_ARGUMENT);
         CHECK(meld == NULL, "handle set on failure");
+        options.codec = (recon_codec) 42;
+        CHECK_STATUS(recon_meld_create_ex("never.mld", &options, &meld), RECON_INVALID_ARGUMENT);
+        if (!recon_supports_compression()) {
+            options.codec = RECON_CODEC_BZIP2;
+            meld = (recon_meld*) &m;
+            CHECK_STATUS(recon_meld_create_io_ex(&io, &options, &meld), RECON_UNSUPPORTED);
+            CHECK(meld == NULL, "handle set on failure");
+        }
     }
     CHECK_STATUS(recon_meld_create_io(NULL, NULL, &meld), RECON_INVALID_ARGUMENT);
 }
@@ -641,7 +665,7 @@ static bool same_fields(recon_meld_object* copy, size_t n, recon_status (*field)
 }
 
 /* A meld read and written again, every variable a signal (a meld does not record aliases) */
-static void rewrite_meld(const char* file) {
+static void rewrite_meld(const char* file, recon_codec codec) {
     char path[1024];
     memory m;
     recon_meld *from, *to;
@@ -660,7 +684,7 @@ static void rewrite_meld(const char* file) {
         return;
     }
     memory_init(&m);
-    to = create(&m, false, false);
+    to = create_ex(&m, codec, true, false);
     if (to == NULL) {
         recon_meld_close(from);
         return;
@@ -775,7 +799,7 @@ static recon_status wall_field(void* object, size_t i, const char** name, msgpac
 }
 
 /* A wall converted to a meld: every signal and alias, metadata and object the same */
-static void convert_wall(const char* file, bool compress) {
+static void convert_wall(const char* file, recon_codec codec, bool shuffle) {
     char path[1024];
     memory m;
     recon_wall* wall;
@@ -793,7 +817,7 @@ static void convert_wall(const char* file, bool compress) {
         return;
     }
     memory_init(&m);
-    meld = create(&m, compress, false);
+    meld = create_ex(&m, codec, shuffle, false);
     if (meld != NULL) {
         CHECK_OK(recon_wall_to_meld(wall, meld, &skipped));
         CHECK_OK(recon_meld_close(meld));
@@ -845,6 +869,7 @@ static void convert_wall(const char* file, bool compress) {
 
 static void fixtures(void) {
     const char* melds[] = {"meld-float64/float64.mld", "meld-float32/float32.mld", "meld-compressed/compressed.mld",
+        "meld-gzip/gzip.mld", "meld-gzip-shuffle/shuffle.mld",
         "meld-types/types.mld", "meld-unicode/unicode.mld", "meld-empty/empty.mld", "meld-jrecon-style/jrecon-style.mld",
         "meld-wide-reservation/wide-reservation.mld", "meld-tolerant/tolerant.mld", "legacy-pyrecon-py2-meld/fullRobot.mld"};
     const char* walls[] = {"wall-basic/basic.wll", "wall-full/full.wll", "wall-interleaved/interleaved.wll",
@@ -853,30 +878,224 @@ static void fixtures(void) {
     size_t i;
     for (i = 0; i < sizeof melds / sizeof melds[0]; i++) {
         if (recon_supports_compression() || strstr(melds[i], "compressed") == NULL) {
-            rewrite_meld(melds[i]);
+            rewrite_meld(melds[i], RECON_CODEC_NONE);
+            rewrite_meld(melds[i], RECON_CODEC_GZIP);
         }
     }
     for (i = 0; i < sizeof walls / sizeof walls[0]; i++) {
-        convert_wall(walls[i], false);
+        convert_wall(walls[i], RECON_CODEC_NONE, false);
+        convert_wall(walls[i], RECON_CODEC_GZIP, true);
+        convert_wall(walls[i], RECON_CODEC_GZIP, false);
         if (recon_supports_compression()) {
-            convert_wall(walls[i], true);
+            convert_wall(walls[i], RECON_CODEC_BZIP2, true);
         }
     }
+}
+
+/* CODECS AND THE SHUFFLE FILTER */
+
+static const msgpack_object* map_get(const msgpack_object* map, const char* key) {
+    uint32_t i;
+    for (i = 0; map != NULL && map->type == MSGPACK_OBJECT_MAP && i < map->via.map.size; i++) {
+        if (str_is(&(map->via.map.ptr[i].key), key)) {
+            return &(map->via.map.ptr[i].val);
+        }
+    }
+    return NULL;
+}
+
+/* The written header's toff entry of a variable of table T: whether it has "f": "shuffle" (-1
+ * if the header or entry cannot be found, or f is something else) */
+static int has_filter(const memory* m, const char* name) {
+    msgpack_unpacked u;
+    size_t length, off = 0;
+    const msgpack_object *entry = NULL, *f;
+    int result = -1;
+    if (m->size < 18) {
+        return -1;
+    }
+    length = (size_t) m->data[14] << 24 | (size_t) m->data[15] << 16 | (size_t) m->data[16] << 8 | m->data[17];
+    msgpack_unpacked_init(&u);
+    if (msgpack_unpack_next(&u, (const char*) m->data + 18, length, &off) == MSGPACK_UNPACK_SUCCESS) {
+        entry = map_get(map_get(map_get(map_get(&(u.data), "tabs"), "T"), "toff"), name);
+    }
+    if (entry != NULL) {
+        f = map_get(entry, "f");
+        result = f == NULL ? 0 : str_is(f, "shuffle") ? 1 : -1;
+    }
+    msgpack_unpacked_destroy(&u);
+    return result;
+}
+
+/* The header's length field */
+static size_t header_length(const memory* m) {
+    return (size_t) m->data[14] << 24 | (size_t) m->data[15] << 16 | (size_t) m->data[16] << 8 | m->data[17];
+}
+
+/* A table of every kind of column, n rows, written with a codec: which are shuffled, and every
+ * value read back */
+static void shuffle_columns(recon_codec codec, bool shuffle, bool old_api, size_t n) {
+    memory m;
+    recon_meld* meld;
+    recon_meld_table* table;
+    recon_meld_object* object;
+    recon_codec got_codec = RECON_CODEC_NONE;
+    double* d = (double*) malloc((n + 1) * sizeof (double));
+    float* f = (float*) malloc((n + 1) * sizeof (float));
+    int64_t* k = (int64_t*) malloc((n + 1) * sizeof (int64_t));
+    msgpack_object* mixed = (msgpack_object*) malloc((n + 1) * sizeof (msgpack_object));
+    double* back = (double*) malloc((n + 1) * sizeof (double));
+    size_t i, got;
+    int wrong = 0, expect;
+    bool shuffles = shuffle && codec == RECON_CODEC_GZIP;
+    for (i = 0; i < n; i++) {
+        d[i] = (double) i / 3.0 - 7.0;
+        f[i] = (float) i * 0.25f;
+        k[i] = (int64_t) i * 1000;
+        mixed[i].type = i % 2 == 0 ? MSGPACK_OBJECT_FLOAT64 : MSGPACK_OBJECT_POSITIVE_INTEGER;
+        if (i % 2 == 0) {
+            mixed[i].via.f64 = 0.5;
+        } else {
+            mixed[i].via.u64 = i;
+        }
+    }
+    memory_init(&m);
+    meld = old_api ? create(&m, true, false) : create_ex(&m, codec, shuffle, false);
+    if (meld == NULL) {
+        free(d), free(f), free(k), free(mixed), free(back);
+        return;
+    }
+    CHECK_OK(recon_meld_add_table(meld, "T", &table));
+    CHECK_OK(recon_meld_table_add_signal(table, "d"));
+    CHECK_OK(recon_meld_table_add_signal(table, "f"));
+    CHECK_OK(recon_meld_table_add_signal(table, "k"));
+    CHECK_OK(recon_meld_table_add_signal(table, "mixed"));
+    CHECK_OK(recon_meld_table_add_alias(table, "neg_d", "d", "inv"));
+    CHECK_OK(recon_meld_table_add_alias(table, "k2", "k", "aff(2,0)"));
+    CHECK_OK(recon_meld_add_object(meld, "o", &object));
+    CHECK_OK(recon_meld_object_begin_fields(object));
+    CHECK_OK(recon_meld_object_write_double(object, "x", 0.5));
+    CHECK_OK(recon_meld_object_end_fields(object));
+    CHECK_OK(recon_meld_table_write_double(table, "d", d, n));
+    CHECK_OK(recon_meld_table_write_float(table, "f", f, n));
+    CHECK_OK(recon_meld_table_write_int64(table, "k", k, n));
+    CHECK_OK(recon_meld_table_write_value(table, "mixed", mixed, n));
+    CHECK_OK(recon_meld_close(meld));
+
+    /* Floats of one width, of at least one value, shuffled with gzip only; aliases as their signal */
+    expect = shuffles && n > 0;
+    CHECK(has_filter(&m, "d") == expect && has_filter(&m, "neg_d") == expect && has_filter(&m, "f") == expect,
+            "codec %d shuffle %d n %zu: float columns filtered %d %d %d", (int) codec, (int) shuffle, n,
+            has_filter(&m, "d"), has_filter(&m, "neg_d"), has_filter(&m, "f"));
+    CHECK(has_filter(&m, "k") == 0 && has_filter(&m, "k2") == 0 && (has_filter(&m, "mixed") == 0 || n == 1),
+            "codec %d n %zu: other columns filtered", (int) codec, n);
+    /* The header shrank by the filters taken off (k and k2 never keep one); then zeros up to
+       the first block, object o's gzip member */
+    if (shuffles) {
+        size_t first = 18 + header_length(&m);
+        while (first + 1 < m.size && m.data[first] == 0) {
+            first++;
+        }
+        CHECK(m.data[first] == 0x1f && m.data[first + 1] == 0x8b && first > 18 + header_length(&m),
+                "n %zu: header %zu, first block at %zu", n, header_length(&m), first);
+    }
+
+    meld = reopen(&m);
+    if (meld != NULL) {
+        CHECK_OK(recon_meld_codec(meld, &got_codec));
+        CHECK(got_codec == (old_api ? RECON_CODEC_GZIP : codec), "codec %d", (int) got_codec);
+        CHECK_OK(recon_meld_find_table(meld, "T", &table));
+        CHECK_OK(recon_meld_table_read_double(table, "d", back, n + 1, &got));
+        for (i = 0; i < got; i++) {
+            wrong += back[i] != d[i];
+        }
+        CHECK_OK(recon_meld_table_read_double(table, "neg_d", back, n + 1, &got));
+        for (i = 0; i < got; i++) {
+            wrong += back[i] != -d[i];
+        }
+        CHECK_OK(recon_meld_table_read_double(table, "f", back, n + 1, &got));
+        for (i = 0; i < got; i++) {
+            wrong += back[i] != (double) f[i];
+        }
+        CHECK_OK(recon_meld_table_read_double(table, "k2", back, n + 1, &got));
+        for (i = 0; i < got; i++) {
+            wrong += back[i] != 2.0 * (double) k[i];
+        }
+        CHECK_OK(recon_meld_table_read_double(table, "mixed", back, n + 1, &got));
+        for (i = 0; i < got; i++) {
+            wrong += back[i] != (i % 2 == 0 ? 0.5 : (double) i);
+        }
+        CHECK(got == n && wrong == 0, "codec %d shuffle %d n %zu: %zu rows, %d wrong", (int) codec, (int) shuffle, n, got, wrong);
+        CHECK_OK(recon_meld_find_object(meld, "o", &object));
+        CHECK_OK(recon_meld_object_n_fields(object, &got));
+        CHECK(got == 1, "object fields %zu", got);
+        CHECK_OK(recon_meld_close(meld));
+    }
+    free(m.data);
+    free(d), free(f), free(k), free(mixed), free(back);
+}
+
+/* Doubles stored as float 32 are shuffled as float 32 */
+static void shuffle_single(void) {
+    memory m;
+    recon_meld* meld;
+    recon_meld_table* table;
+    const double d[3] = {0.5, 1.5, -2.25};
+    double back[3];
+    size_t n;
+    memory_init(&m);
+    meld = create_ex(&m, RECON_CODEC_GZIP, true, true);
+    if (meld == NULL) {
+        return;
+    }
+    CHECK_OK(recon_meld_add_table(meld, "T", &table));
+    CHECK_OK(recon_meld_table_add_signal(table, "d"));
+    CHECK_OK(recon_meld_table_write_double(table, "d", d, 3));
+    CHECK_OK(recon_meld_close(meld));
+    CHECK(has_filter(&m, "d") == 1, "single: not filtered");
+    meld = reopen(&m);
+    if (meld != NULL) {
+        CHECK_OK(recon_meld_find_table(meld, "T", &table));
+        CHECK_OK(recon_meld_table_read_double(table, "d", back, 3, &n));
+        CHECK(n == 3 && back[2] == -2.25, "single: %zu %g", n, back[2]);
+        CHECK_OK(recon_meld_close(meld));
+    }
+    free(m.data);
+}
+
+static void codecs(void) {
+    const size_t lengths[] = {0, 1, 2, 17, 5000};
+    recon_meld_write_options options;
+    size_t i;
+    memset(&options, 0x55, sizeof options);
+    recon_meld_write_options_init(&options);
+    CHECK(options.codec == RECON_CODEC_GZIP && options.shuffle && !options.single, "write options defaults");
+    for (i = 0; i < sizeof lengths / sizeof lengths[0]; i++) {
+        shuffle_columns(RECON_CODEC_GZIP, true, false, lengths[i]);
+        shuffle_columns(RECON_CODEC_GZIP, false, false, lengths[i]);
+        shuffle_columns(RECON_CODEC_NONE, true, false, lengths[i]);
+        /* 2.1's compress: gzip, shuffled */
+        shuffle_columns(RECON_CODEC_GZIP, true, true, lengths[i]);
+        /* bzip2 when asked for (never shuffled) */
+        if (recon_supports_compression()) {
+            shuffle_columns(RECON_CODEC_BZIP2, true, false, lengths[i]);
+        }
+    }
+    shuffle_single();
 }
 
 int main(int argc, char** argv) {
     every_type(false, false);
     every_type(false, true);
-    if (recon_supports_compression()) {
-        every_type(true, false);
-    }
-    missing();
+    every_type(true, false);
+    every_type(true, true);
+    missing(false);
+    missing(true);
     errors();
+    codecs();
     many_variables();
     large(false);
-    if (recon_supports_compression()) {
-        large(true);
-    }
+    large(true);
     if (argc > 1) {
         dir = argv[1];
         fixtures();

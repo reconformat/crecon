@@ -198,15 +198,24 @@ typedef struct {
 
 /* A block read and decoded */
 typedef struct {
-    uint64_t key[2]; /* offset, length: the block cache's key (recon_meld.blockindex) */
+    uint64_t key[3]; /* offset, length, filter: the block cache's key (recon_meld.blockindex) */
     char* data;
     msgpack_unpacked unpacked;
 } recon_block;
+
+/* A meld variable's filter, "f" in toff (CLARIFICATIONS 7.7) */
+typedef enum {
+    RECON_FILTER_NONE = 0,    /* absent or nil */
+    RECON_FILTER_SHUFFLE = 1, /* "shuffle" */
+    RECON_FILTER_UNKNOWN = 2  /* anything else: the data is RECON_UNSUPPORTED */
+} recon_filter;
 
 typedef struct {
     char* name;
     char* transform; /* NULL for none */
     recon_block_ref block;
+    /* Reading: the filter from toff. Writing: whether the signal's block was shuffled. */
+    recon_filter filter;
     recon_meta* meta;
     /* Writing: an alias's signal (its index), or -1 for a signal */
     ptrdiff_t signal;
@@ -247,7 +256,10 @@ struct recon_meld {
     char* headerdata;
     msgpack_unpacked header;
     uint64_t datastart;
-    bool compressed;
+    recon_codec codec;
+    /* Writing: float columns shuffled (gzip only). Reading: comp is a string, so filters are
+     * allowed (7.7). */
+    bool shuffle;
     /* Writing: doubles stored as float 32; the header written; the end of the data written; the
      * header's length; the first write error, after which nothing more is written */
     bool single;
@@ -270,6 +282,19 @@ struct recon_meld {
 recon_status recon_bunzip2(const char* in, size_t size, char** out, size_t* outsize);
 /* bzip2: compresses the input as one stream into a new buffer; RECON_UNSUPPORTED without bzip2 */
 recon_status recon_bzip2(const char* in, size_t size, char** out, size_t* outsize);
+
+/* gzip (zlib): decompresses every member in the input into a new buffer, at most what deflate
+ * can produce from it; RECON_DESERIALIZATION_ERROR if the data is not complete gzip */
+recon_status recon_gunzip(const char* in, size_t size, char** out, size_t* outsize);
+/* gzip: compresses the input as one member into a new buffer */
+recon_status recon_gzip(const char* in, size_t size, char** out, size_t* outsize);
+/* The shuffle filter (7.7) on a packed column: a new buffer of the same size and shuffled true
+ * if the column is one or more values all float 64 or all float 32, else nothing (shuffled
+ * false) */
+recon_status recon_shuffle(const char* in, size_t size, char** out, bool* shuffled);
+/* Reassembles a shuffled column into a new buffer; RECON_DESERIALIZATION_ERROR if it is not an
+ * array header followed by the byte planes of floats of one width */
+recon_status recon_unshuffle(const char* in, size_t size, char** out, size_t* outsize);
 
 /* Whether a meld's declarations can still change: written, not finalized */
 recon_status recon_meld_can_declare(recon_meld* meld);

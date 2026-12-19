@@ -22,12 +22,13 @@ vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS
         bzip2 CRECON_BZIP2
 )
 
-# msgpack-c and bzip2 come from vcpkg: nothing is downloaded by crecon's build
+# msgpack-c, zlib and bzip2 come from vcpkg: nothing is downloaded by crecon's build
 vcpkg_cmake_configure(
     SOURCE_PATH "${SOURCE_PATH}"
     OPTIONS
         ${FEATURE_OPTIONS}
         -DCRECON_FETCH_MSGPACK=OFF
+        -DCRECON_FETCH_ZLIB=OFF
         -DCRECON_FETCH_BZIP2=OFF
         -DCRECON_BUILD_TESTS=OFF
         -DCRECON_BUILD_TOOLS=OFF

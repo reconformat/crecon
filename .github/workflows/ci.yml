@@ -47,20 +47,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: lukka/get-cmake@v4.5.1
-      - run: sudo apt-get update && sudo apt-get install -y libmsgpack-c-dev libbz2-dev
-      # Installed libbz2 too, no bzip2 download allowed
-      - run: cmake --preset gcc -DCRECON_FETCH_MSGPACK=OFF -DCRECON_FETCH_BZIP2=OFF
+      - run: sudo apt-get update && sudo apt-get install -y libmsgpack-c-dev libbz2-dev zlib1g-dev
+      # Installed libbz2 and zlib too, no bzip2 or zlib download allowed
+      - run: cmake --preset gcc -DCRECON_FETCH_MSGPACK=OFF -DCRECON_FETCH_BZIP2=OFF -DCRECON_FETCH_ZLIB=OFF
       - run: cmake --build --preset gcc
       - run: ctest --preset gcc
 
   no-bzip2:
-    # Built without bzip2: compressed melds are refused (meldtest), their headers still read
-    name: Linux gcc, no bzip2
+    # Built without bzip2: bzip2 melds are refused (meldtest), their headers still read. And
+    # zlib's sources downloaded and compiled in even though the runner has zlib (the path
+    # Windows MSVC takes too)
+    name: Linux gcc, no bzip2, bundled zlib
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: lukka/get-cmake@v4.5.1
-      - run: cmake --preset gcc -DCRECON_BZIP2=OFF
+      - run: cmake --preset gcc -DCRECON_BZIP2=OFF -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON
       - run: cmake --build --preset gcc
       - run: ctest --preset gcc
 
@@ -75,7 +77,7 @@ jobs:
         with:
           repository: reconformat/recon-spec
           # The fixtures copied into tests/fixtures
-          ref: a37d51b2975ef7fea65d50eb21e1452d41427363
+          ref: 7e7793b22c7b5e291a713bf453982638bb70afcb
           path: recon-spec
       - uses: lukka/get-cmake@v4.5.1
       - run: cmake --preset sanitize
@@ -97,7 +99,7 @@ jobs:
       - run: ctest --preset sanitize
 
   vcpkg:
-    # The overlay port (ports/crecon) built from this checkout, msgpack-c and bzip2 from vcpkg,
+    # The overlay port (ports/crecon) built from this checkout, msgpack-c, zlib and bzip2 from vcpkg,
     # then tests/consumer built against it with vcpkg's toolchain
     name: vcpkg port
     runs-on: ubuntu-latest

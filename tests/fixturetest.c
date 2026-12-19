@@ -2,7 +2,10 @@
  * Reads recon-spec's wall fixtures (tests/fixtures, copied from recon-spec) and checks values
  * from each fixture's expected.json: metadata, aliases with every transform, object fields
  * replaced in file order, tolerated header oddities, empty tables, truncated and corrupt files,
- * and walls written by crecon 1.0.
+ * and walls written by crecon 1.0. Then the gzip melds (7.1, 7.7: gzip, shuffled float 64 and
+ * float 32 columns, an alias of a shuffled signal), and the fixture index.json marks data_only:
+ * error-unknown-codec, whose header opens and whose data is refused (7.4, 7.5). Every other meld
+ * fixture is read value for value by meldwritetest.
  *
  * Copyright (c) 2026 CAE Tech Limited
  * SPDX-License-Identifier: MIT
@@ -310,6 +313,138 @@ static void not_walls(void) {
     CHECK(recon_wall_open(path, &wall) == RECON_WRONG_FILE_TYPE && wall == NULL, "not a wall");
 }
 
+/* MELDS */
+
+static recon_meld_table* meld_table(recon_meld** meld, const char* file) {
+    char path[512];
+    recon_meld_table* table = NULL;
+    recon_status status;
+    snprintf(path, sizeof path, "%s/%s", dir, file);
+    status = recon_meld_open(path, meld);
+    CHECK(status == RECON_OK, "open %s: %s", file, recon_status_string(status));
+    if (*meld != NULL) {
+        CHECK_OK(recon_meld_find_table(*meld, "T", &table));
+    }
+    return table;
+}
+
+static void meld_doubles(recon_meld_table* table, const char* name, size_t n, double first, double step) {
+    double values[64];
+    size_t i, got = 0;
+    int wrong = 0;
+    recon_status status = recon_meld_table_read_double(table, name, values, 64, &got);
+    CHECK(status == RECON_OK && got == n, "read %s: %s, %zu rows", name, recon_status_string(status), got);
+    for (i = 0; status == RECON_OK && i < got; i++) {
+        wrong += values[i] != first + step * (double) i;
+    }
+    CHECK(wrong == 0, "%s: %d wrong", name, wrong);
+}
+
+/* meld-gzip: time 0.5 i, x i^2, minus_x -x, n i, object o {"a": [1, 2, 3]} */
+static void gzip_meld(void) {
+    recon_meld* meld = NULL;
+    recon_meld_table* table = meld_table(&meld, "meld-gzip/gzip.mld");
+    recon_meld_object* object;
+    recon_codec codec = RECON_CODEC_NONE;
+    double x[10];
+    int64_t n[10];
+    size_t got = 0, i;
+    msgpack_object a;
+    if (table == NULL) {
+        recon_meld_close(meld);
+        return;
+    }
+    CHECK_OK(recon_meld_codec(meld, &codec));
+    CHECK(codec == RECON_CODEC_GZIP, "meld-gzip: codec %d", (int) codec);
+    meld_doubles(table, "time", 10, 0.0, 0.5);
+    CHECK_OK(recon_meld_table_read_double(table, "minus_x", x, 10, &got));
+    for (i = 0; i < got; i++) {
+        CHECK(x[i] == -(double) (i * i), "minus_x[%zu] %g", i, x[i]);
+    }
+    CHECK_OK(recon_meld_table_read_int64(table, "n", n, 10, &got));
+    CHECK(got == 10 && n[9] == 9, "n");
+    CHECK_OK(recon_meld_find_object(meld, "o", &object));
+    CHECK_OK(recon_meld_object_find_field(object, "a", &a));
+    CHECK(a.type == MSGPACK_OBJECT_ARRAY && a.via.array.size == 3, "o.a");
+    CHECK_OK(recon_meld_close(meld));
+}
+
+/* meld-gzip-shuffle: time 0.25 i and y 1 + 0.125 i shuffled (float 64 and 32), minus_y = inv y
+ * (shuffled through its base), n i not filtered, object o {"a": 1.5} */
+static void gzip_shuffle_meld(void) {
+    recon_meld* meld = NULL;
+    recon_meld_table* table = meld_table(&meld, "meld-gzip-shuffle/shuffle.mld");
+    recon_meld_object* object;
+    int64_t n[20];
+    size_t got = 0;
+    msgpack_object a;
+    if (table == NULL) {
+        recon_meld_close(meld);
+        return;
+    }
+    meld_doubles(table, "time", 20, 0.0, 0.25);
+    meld_doubles(table, "y", 20, 1.0, 0.125);
+    meld_doubles(table, "minus_y", 20, -1.0, -0.125);
+    CHECK_OK(recon_meld_table_read_int64(table, "n", n, 20, &got));
+    CHECK(got == 20 && n[19] == 19, "n");
+    CHECK_OK(recon_meld_find_object(meld, "o", &object));
+    CHECK_OK(recon_meld_object_find_field(object, "a", &a));
+    CHECK(a.type == MSGPACK_OBJECT_FLOAT64 && a.via.f64 == 1.5, "o.a");
+    CHECK_OK(recon_meld_close(meld));
+}
+
+/* data_only fixtures (index.json): the header may be read, the data must be refused */
+static void unknown_codec(void) {
+    recon_meld* meld = NULL;
+    recon_meld_table* table = meld_table(&meld, "error-unknown-codec/unknown-codec.mld");
+    recon_codec codec = RECON_CODEC_NONE;
+    const char* name = NULL;
+    double d[4];
+    size_t n;
+    bool compressed = false;
+    if (table == NULL) {
+        recon_meld_close(meld);
+        return;
+    }
+    CHECK_OK(recon_meld_codec(meld, &codec));
+    CHECK(codec == RECON_CODEC_UNKNOWN, "unknown codec read as %d", (int) codec);
+    CHECK_OK(recon_meld_is_compressed(meld, &compressed));
+    CHECK(compressed, "unknown codec read as uncompressed");
+    CHECK_OK(recon_meld_table_variable(table, 0, &name, NULL));
+    CHECK(name != NULL && strcmp(name, "x") == 0, "variable x");
+    CHECK_STATUS(recon_meld_table_read_double(table, "x", d, 4, &n), RECON_UNSUPPORTED);
+    CHECK_STATUS(recon_meld_table_n_rows(table, &n), RECON_UNSUPPORTED);
+    CHECK_OK(recon_meld_close(meld));
+}
+
+/* Every fixture index.json marks data_only is one this test knows */
+static void data_only_fixtures(void) {
+    char path[512];
+    char* text;
+    long size;
+    const char* at;
+    int found = 0;
+    FILE* f;
+    snprintf(path, sizeof path, "%s/index.json", dir);
+    f = fopen(path, "rb");
+    CHECK(f != NULL, "no %s", path);
+    if (f == NULL) {
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    text = (char*) calloc(1, (size_t) size + 1);
+    if (text != NULL && fread(text, 1, (size_t) size, f) == (size_t) size) {
+        for (at = strstr(text, "\"data_only\": true"); at != NULL; at = strstr(at + 1, "\"data_only\": true")) {
+            found++;
+        }
+        CHECK(found == 1 && strstr(text, "\"error-unknown-codec\"") != NULL, "%d data_only fixtures: check them here", found);
+    }
+    free(text);
+    fclose(f);
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) {
         fprintf(stderr, "usage: fixturetest FIXTURES_DIR\n");
@@ -324,5 +459,9 @@ int main(int argc, char** argv) {
     truncated();
     legacy();
     not_walls();
+    gzip_meld();
+    gzip_shuffle_meld();
+    unknown_codec();
+    data_only_fixtures();
     return report();
 }

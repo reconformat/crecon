@@ -367,7 +367,7 @@ static void large(void) {
 
 static void strings(void) {
     int s;
-    CHECK(strcmp(recon_version_string(), "2.1.0") == 0, "version %s", recon_version_string());
+    CHECK(strcmp(recon_version_string(), "2.2.0") == 0, "version %s", recon_version_string());
     for (s = 0; s >= -23; s--) {
         CHECK(recon_status_string((recon_status) s) != NULL, "status %d", s);
     }

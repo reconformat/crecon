@@ -3,7 +3,8 @@ Checks melds written by crecon with recon-spec's reference reader.
 
     python tests/conformance/check_wall2meld.py RECON_SPEC_DIR WALL2MELD [DUMP]
 
-Every wall fixture is converted with WALL2MELD (recon-wall2meld), uncompressed and with -z, and
+Every wall fixture is converted with WALL2MELD (recon-wall2meld), uncompressed, with -z (gzip,
+shuffled), -z -n (gzip) and -j (bzip2), and
 the meld is read by recon-spec's tools/reference_reader.py, written from CLARIFICATIONS.md alone:
 it must give the fixture's expected.json (as a meld). With DUMP (recon-dump), crecon's own reader
 must give it too. Needs msgpack (pip install msgpack). Exit status is the number of failures.
@@ -42,9 +43,9 @@ def main(argv: list[str]) -> int:
             with open(os.path.join(fixtures, f["expected"]), encoding="utf-8") as fp:
                 expected = json.load(fp)
             expected["format"] = "meld"
-            for flags in ([], ["-z"]):
+            for flags in ([], ["-z"], ["-z", "-n"], ["-j"]):
                 name = "%s %s" % (f["name"], " ".join(flags) or "uncompressed")
-                out = os.path.join(tmp, f["name"] + ("-z" if flags else "") + ".mld")
+                out = os.path.join(tmp, f["name"] + "".join(flags) + ".mld")
                 proc = subprocess.run([wall2meld] + flags + [os.path.join(fixtures, f["file"]), out],
                                       capture_output=True)
                 if proc.returncode != 0:

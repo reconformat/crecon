@@ -169,7 +169,7 @@ bool recon_meld_index_variable(recon_meld_table* table) {
 
 static recon_status read_table_variables(recon_meld_table* table, const msgpack_object* vars, const msgpack_object* toff,
         recon_index* offsets) {
-    const msgpack_object *off, *t;
+    const msgpack_object *off, *t, *f;
     recon_meld_variable* variable;
     uint32_t i;
     for (i = 0; vars != NULL && vars->type == MSGPACK_OBJECT_ARRAY && i < vars->via.array.size; i++) {
@@ -195,6 +195,12 @@ static recon_status read_table_variables(recon_meld_table* table, const msgpack_
         t = recon_map_find(off, "t");
         if (t != NULL && t->type != MSGPACK_OBJECT_STR && t->type != MSGPACK_OBJECT_NIL) {
             return RECON_DESERIALIZATION_ERROR;
+        }
+        /* A filter (7.7): absent or nil is none; one crecon does not know is refused when read */
+        f = recon_map_find(off, "f");
+        if (f != NULL && f->type != MSGPACK_OBJECT_NIL) {
+            variable->filter = f->type == MSGPACK_OBJECT_STR && f->via.str.size == 7 && memcmp(f->via.str.ptr, "shuffle", 7) == 0
+                    ? RECON_FILTER_SHUFFLE : RECON_FILTER_UNKNOWN;
         }
         /* "" is no transform (8.1); an invalid one is kept and refused when read (8.3) */
         if (t != NULL && t->type == MSGPACK_OBJECT_STR && t->via.str.size > 0) {
@@ -240,9 +246,20 @@ static recon_status read_header(recon_meld* meld, const msgpack_object* root) {
         return RECON_DESERIALIZATION_ERROR;
     }
     recon_meta_set_map(&(meld->meta), recon_map_find(root, "fmeta"));
-    /* Compressed only if comp is true (3, 7.1) */
+    /* comp (3, 7.1): absent, false or nil uncompressed, true bzip2, "gzip"; anything else is a
+       codec crecon does not know, whose blocks are never read as uncompressed (7.5) */
     comp = recon_map_find(root, "comp");
-    meld->compressed = comp != NULL && comp->type == MSGPACK_OBJECT_BOOLEAN && comp->via.boolean;
+    if (comp == NULL || comp->type == MSGPACK_OBJECT_NIL || (comp->type == MSGPACK_OBJECT_BOOLEAN && !comp->via.boolean)) {
+        meld->codec = RECON_CODEC_NONE;
+    } else if (comp->type == MSGPACK_OBJECT_BOOLEAN) {
+        meld->codec = RECON_CODEC_BZIP2;
+    } else if (comp->type == MSGPACK_OBJECT_STR && comp->via.str.size == 4 && memcmp(comp->via.str.ptr, "gzip", 4) == 0) {
+        meld->codec = RECON_CODEC_GZIP;
+    } else {
+        meld->codec = RECON_CODEC_UNKNOWN;
+    }
+    /* Whether comp is a string, which filters need (7.7) */
+    meld->shuffle = comp != NULL && comp->type == MSGPACK_OBJECT_STR;
     status = header_map(root, "tabs", &tabs);
     if (status == RECON_OK) {
         status = header_map(root, "objs", &objs);
@@ -335,7 +352,15 @@ recon_status recon_meld_is_compressed(recon_meld* meld, bool* compressed) {
     if (meld == NULL || compressed == NULL) {
         return RECON_INVALID_ARGUMENT;
     }
-    *compressed = meld->compressed;
+    *compressed = meld->codec != RECON_CODEC_NONE;
+    return RECON_OK;
+}
+
+recon_status recon_meld_codec(recon_meld* meld, recon_codec* codec) {
+    if (meld == NULL || codec == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    *codec = meld->codec;
     return RECON_OK;
 }
 
@@ -355,10 +380,32 @@ static const char* block_key(const void* items, size_t i, size_t* length) {
     return (const char*) ((recon_block* const*) items)[i]->key;
 }
 
-static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, const msgpack_object** value) {
+/* Decompresses a block as the meld's codec says (7.1); raw is freed */
+static recon_status decompress(recon_meld* meld, char* raw, size_t got, char** data, size_t* size) {
+    recon_status status = RECON_OK;
+    switch (meld->codec) {
+        case RECON_CODEC_NONE:
+            *data = raw;
+            *size = got;
+            return RECON_OK;
+        case RECON_CODEC_GZIP:
+            status = recon_gunzip(raw, got, data, size);
+            break;
+        case RECON_CODEC_BZIP2:
+            status = recon_bunzip2(raw, got, data, size);
+            break;
+        default:
+            status = RECON_UNSUPPORTED;
+            break;
+    }
+    free(raw);
+    return status;
+}
+
+static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, recon_filter filter, const msgpack_object** value) {
     recon_block* block;
-    char *raw, *data;
-    uint64_t key[2];
+    char *raw, *data, *unshuffled;
+    uint64_t key[3];
     ptrdiff_t found;
     size_t got, size, offset = 0;
     recon_status status;
@@ -372,6 +419,8 @@ static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, con
     }
     key[0] = ref->offset;
     key[1] = ref->length;
+    /* The filter too: two variables naming one block with different filters decode it apart */
+    key[2] = (uint64_t) filter;
     found = recon_index_find(&(meld->blockindex), meld->blocks, block_key, (const char*) key, sizeof key);
     if (found >= 0) {
         *value = &(meld->blocks[found]->unpacked.data);
@@ -381,8 +430,13 @@ static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, con
     if (ref->offset < meld->datastart || ref->length > (uint64_t) SIZE_MAX || ref->offset > UINT64_MAX - ref->length) {
         return RECON_DESERIALIZATION_ERROR;
     }
-    if (meld->compressed && !recon_supports_compression()) {
+    /* A codec or filter crecon cannot decode: refused, never read as something else (7.4, 7.5,
+       7.7); a filter is only allowed with a codec named by a string (7.7) */
+    if (!recon_supports_codec(meld->codec) || filter == RECON_FILTER_UNKNOWN) {
         return RECON_UNSUPPORTED;
+    }
+    if (filter == RECON_FILTER_SHUFFLE && !meld->shuffle) {
+        return RECON_DESERIALIZATION_ERROR;
     }
     status = recon_io_read_alloc(&(meld->io), ref->offset, (size_t) ref->length, &raw, &got);
     if (status != RECON_OK) {
@@ -392,14 +446,14 @@ static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, con
         free(raw);
         return RECON_DESERIALIZATION_ERROR;
     }
-    data = raw;
-    size = got;
-    if (meld->compressed) {
-        status = recon_bunzip2(raw, got, &data, &size);
-        free(raw);
-        if (status != RECON_OK) {
-            return status;
-        }
+    status = decompress(meld, raw, got, &data, &size);
+    if (status == RECON_OK && filter == RECON_FILTER_SHUFFLE) {
+        status = recon_unshuffle(data, size, &unshuffled, &size);
+        free(data);
+        data = unshuffled;
+    }
+    if (status != RECON_OK) {
+        return status;
     }
     if (!recon_grow((void**) &(meld->blocks), &(meld->ablocks), meld->nblocks, sizeof (recon_block*))
             || (block = (recon_block*) calloc(1, sizeof (recon_block))) == NULL) {
@@ -408,6 +462,7 @@ static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, con
     }
     block->key[0] = ref->offset;
     block->key[1] = ref->length;
+    block->key[2] = key[2];
     block->data = data;
     msgpack_unpacked_init(&(block->unpacked));
     ret = recon_unpack(&(block->unpacked), data, size, &offset);
@@ -532,7 +587,7 @@ recon_status recon_meld_table_variable_meta(recon_meld_table* table, const char*
 /* A variable's column: an array (5.3.4) */
 static recon_status load_column(recon_meld_table* table, const recon_meld_variable* variable, const msgpack_object_array** array) {
     const msgpack_object* value;
-    recon_status status = load_block(table->meld, &(variable->block), &value);
+    recon_status status = load_block(table->meld, &(variable->block), variable->filter, &value);
     if (status != RECON_OK) {
         return status;
     }
@@ -550,8 +605,10 @@ recon_status recon_meld_table_n_rows(recon_meld_table* table, size_t* n) {
     if (table == NULL || n == NULL) {
         return RECON_INVALID_ARGUMENT;
     }
+    /* A variable with a filter crecon does not know is left out: only its own data is unreadable
+       (7.7) */
     for (i = 0; i < table->nvariables; i++) {
-        if (table->variables[i].block.present) {
+        if (table->variables[i].block.present && table->variables[i].filter != RECON_FILTER_UNKNOWN) {
             status = load_column(table, &(table->variables[i]), &array);
             if (status != RECON_OK) {
                 return status;
@@ -691,7 +748,7 @@ static recon_status load_fields(recon_meld_object* object, const msgpack_object_
     if (object == NULL) {
         return RECON_INVALID_ARGUMENT;
     }
-    status = load_block(object->meld, &(object->block), &value);
+    status = load_block(object->meld, &(object->block), RECON_FILTER_NONE, &value);
     if (status != RECON_OK) {
         return status;
     }

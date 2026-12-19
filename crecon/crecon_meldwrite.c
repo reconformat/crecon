@@ -4,9 +4,15 @@
  *
  * The header is written when the meld is finalized, with a 9-byte placeholder (the string
  * "????????") for every offset and length, and rewritten in place at close with each as a
- * 9-byte uint 64: the same length, so no padding and no 4 GiB limit (6.1). A block not written
- * keeps its placeholder, which readers take as missing data (6.4), as they do for a meld whose
- * writer never closed it.
+ * 9-byte uint 64: the same length, so no 4 GiB limit (6.1). A block not written keeps its
+ * placeholder, which readers take as missing data (6.4), as they do for a meld whose writer
+ * never closed it.
+ *
+ * Blocks are compressed with the meld's codec (7.1): gzip, or bzip2. With gzip and shuffling,
+ * which columns are shuffled (7.7) is known only once they are written, so the first header
+ * gives every variable "f": "shuffle"; at close the columns not shuffled lose it, the header is
+ * that much shorter, and the bytes after it are zeroed padding (6.2, 6.3). Without shuffling
+ * the header keeps its length and there is no padding.
  *
  * Copyright (c) 2026 CAE Tech Limited
  * SPDX-License-Identifier: MIT
@@ -17,16 +23,59 @@
 
 /* CREATING */
 
+void recon_meld_write_options_init(recon_meld_write_options* options) {
+    if (options != NULL) {
+        options->codec = RECON_CODEC_GZIP;
+        options->shuffle = true;
+        options->single = false;
+    }
+}
+
+/* 2.1's options: compress is the default codec (gzip, shuffled) */
+static const recon_meld_write_options* convert_options(const recon_meld_options* from, recon_meld_write_options* to) {
+    if (from == NULL) {
+        return NULL;
+    }
+    recon_meld_write_options_init(to);
+    if (!from->compress) {
+        to->codec = RECON_CODEC_NONE;
+    }
+    to->single = from->single;
+    return to;
+}
+
+static recon_status check_options(const recon_meld_write_options* options) {
+    if (options == NULL) {
+        return RECON_OK;
+    }
+    if (options->codec != RECON_CODEC_NONE && options->codec != RECON_CODEC_GZIP && options->codec != RECON_CODEC_BZIP2) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    return recon_supports_codec(options->codec) ? RECON_OK : RECON_UNSUPPORTED;
+}
+
 recon_status recon_meld_create_io(const recon_io* io, const recon_meld_options* options, recon_meld** out) {
+    recon_meld_write_options converted;
+    return recon_meld_create_io_ex(io, convert_options(options, &converted), out);
+}
+
+recon_status recon_meld_create(const char* path, const recon_meld_options* options, recon_meld** out) {
+    recon_meld_write_options converted;
+    return recon_meld_create_ex(path, convert_options(options, &converted), out);
+}
+
+recon_status recon_meld_create_io_ex(const recon_io* io, const recon_meld_write_options* options, recon_meld** out) {
     recon_meld* meld;
+    recon_status status;
     if (out != NULL) {
         *out = NULL;
     }
     if (io == NULL || out == NULL || io->write_at == NULL) {
         return RECON_INVALID_ARGUMENT;
     }
-    if (options != NULL && options->compress && !recon_supports_compression()) {
-        return RECON_UNSUPPORTED;
+    status = check_options(options);
+    if (status != RECON_OK) {
+        return status;
     }
     meld = (recon_meld*) calloc(1, sizeof (recon_meld));
     if (meld == NULL) {
@@ -38,14 +87,16 @@ recon_status recon_meld_create_io(const recon_io* io, const recon_meld_options* 
     recon_meta_init(&(meld->meta), NULL);
     meld->meta.meld = meld;
     if (options != NULL) {
-        meld->compressed = options->compress;
+        meld->codec = options->codec;
+        /* Filters only with a codec named by a string (7.7): gzip, never bzip2 */
+        meld->shuffle = options->codec == RECON_CODEC_GZIP && options->shuffle;
         meld->single = options->single;
     }
     *out = meld;
     return RECON_OK;
 }
 
-recon_status recon_meld_create(const char* path, const recon_meld_options* options, recon_meld** out) {
+recon_status recon_meld_create_ex(const char* path, const recon_meld_write_options* options, recon_meld** out) {
     recon_io io;
     recon_status status;
     if (out != NULL) {
@@ -54,14 +105,15 @@ recon_status recon_meld_create(const char* path, const recon_meld_options* optio
     if (path == NULL || out == NULL) {
         return RECON_INVALID_ARGUMENT;
     }
-    if (options != NULL && options->compress && !recon_supports_compression()) {
-        return RECON_UNSUPPORTED;
+    status = check_options(options);
+    if (status != RECON_OK) {
+        return status;
     }
     status = recon_io_file(path, true, &io);
     if (status != RECON_OK) {
         return status;
     }
-    status = recon_meld_create_io(&io, options, out);
+    status = recon_meld_create_io_ex(&io, options, out);
     if (status != RECON_OK && io.close != NULL) {
         io.close(io.context);
     }
@@ -270,8 +322,8 @@ static bool has_meta(const recon_meta* meta) {
 static void pack_header(msgpack_packer* pk, const recon_meld* meld) {
     size_t i, j, n;
     const recon_meld_table* table;
-    const recon_meld_variable* variable;
-    const recon_block_ref* ref;
+    const recon_meld_variable *variable, *signal;
+    bool filtered;
     /* Metadata maps and comp are written even when empty or false, for older readers */
     msgpack_pack_map(pk, 4);
     recon_pack_string(pk, "fmeta");
@@ -293,14 +345,22 @@ static void pack_header(msgpack_packer* pk, const recon_meld* meld) {
         msgpack_pack_map(pk, (uint32_t) table->nvariables);
         for (j = 0; j < table->nvariables; j++) {
             variable = &(table->variables[j]);
-            /* An alias is its signal's block, with its own transform (5.3.3) */
-            ref = variable->signal >= 0 ? &(table->variables[variable->signal].block) : &(variable->block);
+            /* An alias is its signal's block, with its own transform and its signal's filter
+               (5.3.3, 7.7) */
+            signal = variable->signal >= 0 ? &(table->variables[variable->signal]) : variable;
+            /* Shuffled, or (shuffling) not written yet, so possibly shuffled later: the first
+               header has room for every filter */
+            filtered = meld->shuffle && (signal->filter == RECON_FILTER_SHUFFLE || !signal->block.present);
             recon_pack_string(pk, variable->name);
-            msgpack_pack_map(pk, variable->transform != NULL ? 3 : 2);
-            pack_ref(pk, ref);
+            msgpack_pack_map(pk, (uint32_t) (2 + (variable->transform != NULL) + filtered));
+            pack_ref(pk, &(signal->block));
             if (variable->transform != NULL) {
                 recon_pack_string(pk, "t");
                 recon_pack_string(pk, variable->transform);
+            }
+            if (filtered) {
+                recon_pack_string(pk, "f");
+                recon_pack_string(pk, "shuffle");
             }
         }
         /* Only variables with metadata */
@@ -326,8 +386,11 @@ static void pack_header(msgpack_packer* pk, const recon_meld* meld) {
         recon_meta_pack(pk, &(meld->objects[i]->meta));
         pack_ref(pk, &(meld->objects[i]->block));
     }
+    /* 7.1: false, true (bzip2) or "gzip" */
     recon_pack_string(pk, "comp");
-    if (meld->compressed) {
+    if (meld->codec == RECON_CODEC_GZIP) {
+        recon_pack_string(pk, "gzip");
+    } else if (meld->codec == RECON_CODEC_BZIP2) {
         msgpack_pack_true(pk);
     } else {
         msgpack_pack_false(pk);
@@ -347,6 +410,7 @@ static recon_status write_header(recon_meld* meld) {
     msgpack_sbuffer sbuf;
     msgpack_packer pk;
     char fixed[18];
+    char* padding;
     recon_status status;
     msgpack_sbuffer_init(&sbuf);
     msgpack_packer_init(&pk, &sbuf, msgpack_sbuffer_write);
@@ -354,8 +418,8 @@ static recon_status write_header(recon_meld* meld) {
     if (sbuf.data == NULL) {
         return RECON_OUT_OF_MEMORY;
     }
-    /* The length must fit its 4 bytes, and a rewritten header the first one's space exactly */
-    if (sbuf.size > UINT32_MAX || (meld->finalized && sbuf.size != meld->headersize)) {
+    /* The length must fit its 4 bytes, and a rewritten header the first one's space (6) */
+    if (sbuf.size > UINT32_MAX || (meld->finalized && sbuf.size > meld->headersize)) {
         msgpack_sbuffer_destroy(&sbuf);
         return RECON_SERIALIZATION_ERROR;
     }
@@ -364,6 +428,13 @@ static recon_status write_header(recon_meld* meld) {
     status = write_at(meld, 0, fixed, sizeof fixed);
     if (status == RECON_OK) {
         status = write_at(meld, sizeof fixed, sbuf.data, sbuf.size);
+    }
+    /* A shorter rewritten header: zeros up to the first block (6.3) */
+    if (status == RECON_OK && meld->finalized && sbuf.size < meld->headersize) {
+        padding = (char*) calloc(1, meld->headersize - sbuf.size);
+        status = padding == NULL ? RECON_OUT_OF_MEMORY
+                : write_at(meld, sizeof fixed + sbuf.size, padding, meld->headersize - sbuf.size);
+        free(padding);
     }
     if (status == RECON_OK && !meld->finalized) {
         meld->headersize = (uint32_t) sbuf.size;
@@ -399,17 +470,35 @@ static recon_status begin_data(recon_meld* meld) {
     return meld->finalized ? RECON_OK : recon_meld_finalize(meld);
 }
 
-/* Writes a block at the end of the data, compressed if the meld is (7.1), and sets ref */
-static recon_status write_block(recon_meld* meld, const msgpack_sbuffer* data, recon_block_ref* ref) {
+/* Writes a block at the end of the data, compressed with the meld's codec (7.1), and sets ref.
+ * A column (filter not NULL) of floats of one width is shuffled first if the meld shuffles
+ * (7.7), and filter says whether it was. */
+static recon_status write_block(recon_meld* meld, const msgpack_sbuffer* data, recon_block_ref* ref, recon_filter* filter) {
     char* compressed = NULL;
+    char* shuffled = NULL;
     const char* bytes = data->data;
     size_t size = data->size;
-    recon_status status;
-    if (meld->compressed) {
-        status = recon_bzip2(data->data, data->size, &compressed, &size);
+    bool isshuffled = false;
+    recon_status status = RECON_OK;
+    if (filter != NULL && meld->shuffle) {
+        status = recon_shuffle(data->data, data->size, &shuffled, &isshuffled);
         if (status != RECON_OK) {
             return status;
         }
+        if (isshuffled) {
+            bytes = shuffled;
+        }
+    }
+    if (meld->codec == RECON_CODEC_GZIP) {
+        status = recon_gzip(bytes, size, &compressed, &size);
+    } else if (meld->codec == RECON_CODEC_BZIP2) {
+        status = recon_bzip2(bytes, size, &compressed, &size);
+    }
+    free(shuffled);
+    if (status != RECON_OK) {
+        return status;
+    }
+    if (compressed != NULL) {
         bytes = compressed;
     }
     status = write_at(meld, meld->end, bytes, size);
@@ -418,6 +507,9 @@ static recon_status write_block(recon_meld* meld, const msgpack_sbuffer* data, r
         ref->length = size;
         ref->present = true;
         meld->end += size;
+        if (filter != NULL) {
+            *filter = isshuffled ? RECON_FILTER_SHUFFLE : RECON_FILTER_NONE;
+        }
     }
     free(compressed);
     return status;
@@ -461,7 +553,7 @@ static recon_status begin_column(recon_meld_table* table, const char* name, cons
 static recon_status end_column(recon_meld_table* table, recon_meld_variable* variable, size_t n, msgpack_sbuffer* sbuf) {
     recon_status status = sbuf->data == NULL ? RECON_OUT_OF_MEMORY : RECON_OK;
     if (status == RECON_OK) {
-        status = write_block(table->meld, sbuf, &(variable->block));
+        status = write_block(table->meld, sbuf, &(variable->block), &(variable->filter));
     }
     if (status == RECON_OK) {
         table->nrows = n;
@@ -658,7 +750,7 @@ recon_status recon_meld_object_end_fields(recon_meld_object* object) {
     if (object->fields.size > 0) {
         msgpack_sbuffer_write(&sbuf, object->fields.data, object->fields.size);
     }
-    status = sbuf.data == NULL ? RECON_OUT_OF_MEMORY : write_block(object->meld, &sbuf, &(object->block));
+    status = sbuf.data == NULL ? RECON_OUT_OF_MEMORY : write_block(object->meld, &sbuf, &(object->block), NULL);
     msgpack_sbuffer_destroy(&sbuf);
     clear_fields(object);
     return status;
@@ -905,6 +997,11 @@ recon_status recon_wall_to_meld(recon_wall* wall, recon_meld* meld, size_t* skip
 }
 
 recon_status recon_wall2meld(const char* wall_path, const char* meld_path, const recon_meld_options* options, size_t* skipped) {
+    recon_meld_write_options converted;
+    return recon_wall2meld_ex(wall_path, meld_path, convert_options(options, &converted), skipped);
+}
+
+recon_status recon_wall2meld_ex(const char* wall_path, const char* meld_path, const recon_meld_write_options* options, size_t* skipped) {
     recon_wall* wall;
     recon_meld* meld;
     recon_status status, closing;
@@ -918,7 +1015,7 @@ recon_status recon_wall2meld(const char* wall_path, const char* meld_path, const
     if (status != RECON_OK) {
         return status;
     }
-    status = recon_meld_create(meld_path, options, &meld);
+    status = recon_meld_create_ex(meld_path, options, &meld);
     if (status == RECON_OK) {
         status = recon_wall_to_meld(wall, meld, skipped);
         closing = recon_meld_close(meld);
