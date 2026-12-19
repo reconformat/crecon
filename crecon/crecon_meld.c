@@ -297,7 +297,7 @@ recon_status recon_meld_open_io(const recon_io* io, recon_meld** out) {
     if (got < size) {
         return meld_close_free(meld, RECON_READ_ERROR);
     }
-    ret = msgpack_unpack_next(&(meld->header), meld->headerdata, size, &offset);
+    ret = recon_unpack(&(meld->header), meld->headerdata, size, &offset);
     if (ret != MSGPACK_UNPACK_SUCCESS && ret != MSGPACK_UNPACK_EXTRA_BYTES) {
         return meld_close_free(meld, RECON_DESERIALIZATION_ERROR);
     }
@@ -410,7 +410,7 @@ static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, con
     block->key[1] = ref->length;
     block->data = data;
     msgpack_unpacked_init(&(block->unpacked));
-    ret = msgpack_unpack_next(&(block->unpacked), data, size, &offset);
+    ret = recon_unpack(&(block->unpacked), data, size, &offset);
     if (ret != MSGPACK_UNPACK_SUCCESS && ret != MSGPACK_UNPACK_EXTRA_BYTES) {
         msgpack_unpacked_destroy(&(block->unpacked));
         free(data);

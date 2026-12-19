@@ -319,3 +319,106 @@ const msgpack_object* recon_index_map_find(const recon_index* index, const msgpa
     i = recon_index_find(index, map->via.map.ptr, recon_map_key, key, strlen(key));
     return i < 0 ? NULL : &(map->via.map.ptr[i].val);
 }
+
+/* UNPACKING UNTRUSTED DATA */
+
+static uint64_t be(const unsigned char* p, size_t n) {
+    uint64_t v = 0;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        v = (v << 8) | p[i];
+    }
+    return v;
+}
+
+/* Whether the value at data[offset] could fit in the bytes there: every array and map declares
+   no more elements than bytes remain (each element takes at least one), and every string, bin
+   and ext no more bytes. msgpack-c allocates a container's declared size before reading it, so a
+   few bytes declaring 2^32 elements would ask for 64 GiB; such data can only be cut short or
+   invalid. One pass, no allocation. */
+static bool msgpack_fits(const unsigned char* data, size_t size, size_t offset) {
+    uint64_t pending = 1, n;
+    size_t pos = offset, head, extra;
+    unsigned char b;
+    while (pending > 0) {
+        if (pos >= size) {
+            return false;
+        }
+        pending--;
+        b = data[pos];
+        head = 1;
+        extra = 0; /* bytes after the head, from a length field */
+        n = 0; /* elements of a container */
+        if (b <= 0x7f || b >= 0xe0 || b == 0xc0 || b == 0xc1 || b == 0xc2 || b == 0xc3) {
+            /* fixint, nil, (never used), false, true */
+        } else if (b <= 0x8f) {
+            n = 2 * (uint64_t) (b & 0x0f);
+        } else if (b <= 0x9f) {
+            n = b & 0x0f;
+        } else if (b <= 0xbf) {
+            extra = b & 0x1f;
+        } else {
+            static const unsigned char heads[] = {
+                /* c4 bin8 */ 2, 3, 5, /* c7 ext8 */ 3, 4, 6, /* ca f32 */ 5, 9,
+                /* cc u8 */ 2, 3, 5, 9, /* d0 i8 */ 2, 3, 5, 9,
+                /* d4 fixext */ 3, 4, 6, 10, 18, /* d9 str8 */ 2, 3, 5,
+                /* dc array16 */ 3, 5, /* de map16 */ 3, 5};
+            head = heads[b - 0xc4];
+            if (head > size - pos) {
+                return false;
+            }
+            switch (b) {
+                case 0xc4: case 0xc5: case 0xc6:
+                    n = be(data + pos + 1, head - 1);
+                    if (n > size - pos - head) {
+                        return false;
+                    }
+                    extra = (size_t) n;
+                    n = 0;
+                    break;
+                case 0xc7: case 0xc8: case 0xc9:
+                    /* length, then a type byte */
+                    n = be(data + pos + 1, head - 2);
+                    if (n > size - pos - head) {
+                        return false;
+                    }
+                    extra = (size_t) n;
+                    n = 0;
+                    break;
+                case 0xd9: case 0xda: case 0xdb:
+                    n = be(data + pos + 1, head - 1);
+                    if (n > size - pos - head) {
+                        return false;
+                    }
+                    extra = (size_t) n;
+                    n = 0;
+                    break;
+                case 0xdc: case 0xdd:
+                    n = be(data + pos + 1, head - 1);
+                    break;
+                case 0xde: case 0xdf:
+                    n = 2 * be(data + pos + 1, head - 1);
+                    break;
+                default:
+                    break;
+            }
+        }
+        if (head > size - pos || extra > size - pos - head) {
+            return false;
+        }
+        pos += head + extra;
+        pending += n;
+        if (pending > size - pos) {
+            return false;
+        }
+    }
+    return true;
+}
+
+msgpack_unpack_return recon_unpack(msgpack_unpacked* result, const char* data, size_t size, size_t* offset) {
+    if (!msgpack_fits((const unsigned char*) data, size, *offset)) {
+        /* As msgpack-c says of a value cut short */
+        return MSGPACK_UNPACK_CONTINUE;
+    }
+    return msgpack_unpack_next(result, data, size, offset);
+}
