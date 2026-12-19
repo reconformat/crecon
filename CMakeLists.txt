@@ -66,6 +66,14 @@ set_target_properties(crecon PROPERTIES
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR})
 
+# An installed shared crecon finds a msgpack-c installed beside it (DT_RUNPATH is not inherited
+# from the executable)
+if(APPLE)
+  set_target_properties(crecon PROPERTIES INSTALL_RPATH "@loader_path")
+elseif(UNIX)
+  set_target_properties(crecon PROPERTIES INSTALL_RPATH "$ORIGIN")
+endif()
+
 target_include_directories(crecon PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/crecon>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/crecon>)
