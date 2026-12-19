@@ -93,6 +93,12 @@ target_include_directories(crecon PUBLIC
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/crecon>)
 # Public: crecon.h includes msgpack.h and its API takes msgpack types
 target_link_libraries(crecon PUBLIC msgpack-c)
+# The C math library (rounding), which a static crecon's consumers must link too
+set(CRECON_PC_LIBS_EXTRA "")
+if(UNIX)
+  target_link_libraries(crecon PUBLIC m)
+  set(CRECON_PC_LIBS_EXTRA " -lm")
+endif()
 
 if(MSVC)
   target_compile_definitions(crecon PRIVATE _CRT_SECURE_NO_WARNINGS)
