@@ -15,9 +15,14 @@ function(run)
 endfunction()
 
 run(${CMAKE_COMMAND} --install "${CRECON_BUILD_DIR}" --prefix "${prefix}" --config "${CRECON_CONFIG}")
+# msgpack-c is either installed into the prefix with crecon (fetched) or found where crecon found it
+set(msgpack_arg)
+if(CRECON_MSGPACK_DIR)
+  set(msgpack_arg "-Dmsgpack-c_DIR=${CRECON_MSGPACK_DIR}")
+endif()
 run(${CMAKE_COMMAND} -S "${CRECON_SOURCE_DIR}/tests/consumer" -B "${build}"
   -G "${CRECON_GENERATOR}" "-DCMAKE_C_COMPILER=${CRECON_C_COMPILER}"
-  "-DCMAKE_PREFIX_PATH=${prefix}" "-DCMAKE_BUILD_TYPE=${CRECON_CONFIG}")
+  "-DCMAKE_PREFIX_PATH=${prefix};${CRECON_PREFIX_PATH}" ${msgpack_arg} "-DCMAKE_BUILD_TYPE=${CRECON_CONFIG}")
 run(${CMAKE_COMMAND} --build "${build}" --config "${CRECON_CONFIG}")
 
 find_program(consumer NAMES consumer PATHS "${build}" "${build}/${CRECON_CONFIG}" NO_DEFAULT_PATH REQUIRED)

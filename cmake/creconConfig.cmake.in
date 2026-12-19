@@ -1,4 +1,7 @@
 @PACKAGE_INIT@
 
+include(CMakeFindDependencyMacro)
+find_dependency(msgpack-c CONFIG)
+
 include("${CMAKE_CURRENT_LIST_DIR}/creconTargets.cmake")
 check_required_components(crecon)
