@@ -141,9 +141,11 @@ The header is rewritten in place at close, so a meld whose writer stopped early 
 data reads as missing), and there is no 4 GiB limit. `recon_wall2meld(wall, meld, options,
 &skipped)` converts a file, `recon_wall_to_meld` an open wall.
 
-Two tools are built with crecon (`CRECON_BUILD_TOOLS`): `recon-dump FILE` prints a wall or meld
+Three tools are built with crecon (`CRECON_BUILD_TOOLS`): `recon-dump FILE` prints a wall or meld
 as recon-spec's canonical JSON, which recon-spec's `tools/check.py` compares with its fixtures;
-`recon-wall2meld [-z] [-s] WALL MELD` converts a wall.
+`recon-wall2meld [-z] [-s] WALL MELD` converts a wall; `recon-write SCENARIO OUT` writes a
+scenario of recon-spec's read/write matrix (`matrix/README.md`) as a wall (`OUT` ending in
+`.wll`) or a meld, so the matrix can check that every implementation reads what crecon writes.
 
 ## Licence
 
