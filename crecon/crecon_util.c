@@ -202,3 +202,113 @@ void recon_packed_free(recon_packed* packed) {
     msgpack_sbuffer_destroy(&(packed->sbuf));
     free(packed);
 }
+
+/* NAME INDEX */
+
+static uint64_t index_hash(const char* key, size_t length) {
+    /* FNV-1a */
+    uint64_t h = 14695981039346656037ULL;
+    size_t i;
+    for (i = 0; i < length; i++) {
+        h ^= (unsigned char) key[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+void recon_index_free(recon_index* index) {
+    free(index->slots);
+    index->slots = NULL;
+    index->capacity = 0;
+    index->count = 0;
+}
+
+/* The slot for this key: its item's, or the empty one it would go in */
+static size_t index_slot(const size_t* slots, size_t capacity, const void* items, recon_index_key key, const char* name,
+        size_t length) {
+    size_t s = (size_t) index_hash(name, length) & (capacity - 1), l = 0;
+    const char* k;
+    while (slots[s] != 0) {
+        k = key(items, slots[s] - 1, &l);
+        if (k != NULL && l == length && (length == 0 || memcmp(k, name, length) == 0)) {
+            return s;
+        }
+        s = (s + 1) & (capacity - 1);
+    }
+    return s;
+}
+
+bool recon_index_add(recon_index* index, const void* items, recon_index_key key, size_t i) {
+    size_t length = 0, s, j, l = 0, capacity;
+    size_t* slots;
+    const char* name = key(items, i, &length);
+    if (name == NULL) {
+        return true;
+    }
+    /* At most half full */
+    if ((index->count + 1) * 2 > index->capacity) {
+        capacity = index->capacity == 0 ? 16 : index->capacity * 2;
+        if (capacity < index->capacity || capacity > SIZE_MAX / sizeof (size_t)) {
+            return false;
+        }
+        slots = (size_t*) calloc(capacity, sizeof (size_t));
+        if (slots == NULL) {
+            return false;
+        }
+        for (j = 0; j < index->capacity; j++) {
+            if (index->slots[j] != 0) {
+                const char* k = key(items, index->slots[j] - 1, &l);
+                slots[index_slot(slots, capacity, items, key, k, l)] = index->slots[j];
+            }
+        }
+        free(index->slots);
+        index->slots = slots;
+        index->capacity = capacity;
+    }
+    s = index_slot(index->slots, index->capacity, items, key, name, length);
+    if (index->slots[s] == 0) {
+        index->slots[s] = i + 1;
+        index->count++;
+    }
+    return true;
+}
+
+ptrdiff_t recon_index_find(const recon_index* index, const void* items, recon_index_key key, const char* name, size_t length) {
+    size_t s;
+    if (index->capacity == 0) {
+        return -1;
+    }
+    s = index_slot(index->slots, index->capacity, items, key, name, length);
+    return index->slots[s] == 0 ? -1 : (ptrdiff_t) (index->slots[s] - 1);
+}
+
+const char* recon_map_key(const void* items, size_t i, size_t* length) {
+    const msgpack_object* key = &(((const msgpack_object_kv*) items)[i].key);
+    if (key->type != MSGPACK_OBJECT_STR) {
+        return NULL;
+    }
+    *length = key->via.str.size;
+    return key->via.str.ptr;
+}
+
+bool recon_index_map(recon_index* index, const msgpack_object* map) {
+    uint32_t i;
+    if (map == NULL || map->type != MSGPACK_OBJECT_MAP) {
+        return true;
+    }
+    for (i = 0; i < map->via.map.size; i++) {
+        if (!recon_index_add(index, map->via.map.ptr, recon_map_key, i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const msgpack_object* recon_index_map_find(const recon_index* index, const msgpack_object* map, const char* key) {
+    ptrdiff_t i;
+    if (map == NULL || map->type != MSGPACK_OBJECT_MAP) {
+        return NULL;
+    }
+    i = recon_index_find(index, map->via.map.ptr, recon_map_key, key, strlen(key));
+    return i < 0 ? NULL : &(map->via.map.ptr[i].val);
+}

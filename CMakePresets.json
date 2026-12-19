@@ -29,6 +29,12 @@
       "cacheVariables": { "CRECON_SANITIZE": "ON" }
     },
     {
+      "name": "fuzz",
+      "displayName": "clang with libFuzzer, ASan + UBSan (Linux): fuzz-wall, fuzz-meld",
+      "inherits": "clang",
+      "cacheVariables": { "CRECON_FUZZ": "ON" }
+    },
+    {
       "name": "mingw",
       "displayName": "MinGW-w64 gcc, Ninja, Debug (Windows)",
       "inherits": "gcc"
@@ -46,6 +52,7 @@
     { "name": "gcc", "configurePreset": "gcc" },
     { "name": "clang", "configurePreset": "clang" },
     { "name": "sanitize", "configurePreset": "sanitize" },
+    { "name": "fuzz", "configurePreset": "fuzz" },
     { "name": "mingw", "configurePreset": "mingw" },
     { "name": "msvc", "configurePreset": "msvc" }
   ],

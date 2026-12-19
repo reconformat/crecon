@@ -19,6 +19,8 @@ static void meta_free(recon_meta* meta) {
 
 static void table_free(recon_meld_table* table) {
     size_t i;
+    recon_index_free(&(table->names));
+    recon_index_free(&(table->vmetaindex));
     for (i = 0; i < table->nvariables; i++) {
         free(table->variables[i].name);
         free(table->variables[i].transform);
@@ -58,6 +60,7 @@ static void meld_free(recon_meld* meld) {
         free(meld->blocks[i]);
     }
     free(meld->blocks);
+    recon_index_free(&(meld->blockindex));
     recon_meta_destroy(&(meld->meta));
     msgpack_unpacked_destroy(&(meld->header));
     free(meld->headerdata);
@@ -99,11 +102,14 @@ static recon_block_ref block_ref(const msgpack_object* map) {
     return ref;
 }
 
+
+static recon_status read_table_variables(recon_meld_table* table, const msgpack_object* vars, const msgpack_object* toff,
+        recon_index* offsets);
+
 static recon_status read_table(recon_meld* meld, const msgpack_object* key, const msgpack_object* value) {
-    const msgpack_object *vars, *toff, *off, *t;
+    const msgpack_object *vars, *toff;
     recon_meld_table* table;
-    recon_meld_variable* variable;
-    uint32_t i;
+    recon_index offsets = {NULL, 0, 0};
     recon_status status;
     if (value->type != MSGPACK_OBJECT_MAP) {
         return RECON_DESERIALIZATION_ERROR;
@@ -136,6 +142,36 @@ static recon_status read_table(recon_meld* meld, const msgpack_object* key, cons
     if (recon_map_find(value, "vmeta") != NULL) {
         table->vmeta = *recon_map_find(value, "vmeta");
     }
+    /* toff indexed once, not searched for each variable */
+    if (!recon_index_map(&offsets, toff)) {
+        recon_index_free(&offsets);
+        return RECON_OUT_OF_MEMORY;
+    }
+    status = read_table_variables(table, vars, toff, &offsets);
+    recon_index_free(&offsets);
+    return status;
+}
+
+static const char* variable_key(const void* items, size_t i, size_t* length) {
+    const char* name = ((const recon_meld_variable*) items)[i].name;
+    *length = strlen(name);
+    return name;
+}
+
+recon_meld_variable* recon_meld_find_variable(recon_meld_table* table, const char* name) {
+    ptrdiff_t i = recon_index_find(&(table->names), table->variables, variable_key, name, strlen(name));
+    return i < 0 ? NULL : &(table->variables[i]);
+}
+
+bool recon_meld_index_variable(recon_meld_table* table) {
+    return recon_index_add(&(table->names), table->variables, variable_key, table->nvariables - 1);
+}
+
+static recon_status read_table_variables(recon_meld_table* table, const msgpack_object* vars, const msgpack_object* toff,
+        recon_index* offsets) {
+    const msgpack_object *off, *t;
+    recon_meld_variable* variable;
+    uint32_t i;
     for (i = 0; vars != NULL && vars->type == MSGPACK_OBJECT_ARRAY && i < vars->via.array.size; i++) {
         if (!recon_grow((void**) &(table->variables), &(table->avariables), table->nvariables, sizeof (recon_meld_variable))) {
             return RECON_OUT_OF_MEMORY;
@@ -147,8 +183,11 @@ static recon_status read_table(recon_meld* meld, const msgpack_object* key, cons
             return RECON_DESERIALIZATION_ERROR;
         }
         table->nvariables++;
+        if (!recon_meld_index_variable(table)) {
+            return RECON_OUT_OF_MEMORY;
+        }
         /* Every variable has an entry in toff (5.3.2) */
-        off = recon_map_find(toff, variable->name);
+        off = recon_index_map_find(offsets, toff, variable->name);
         if (off == NULL || off->type != MSGPACK_OBJECT_MAP) {
             return RECON_DESERIALIZATION_ERROR;
         }
@@ -311,10 +350,17 @@ recon_status recon_meld_meta(recon_meld* meld, recon_meta** meta) {
 /* BLOCKS */
 
 /* A block's value, read and decoded on first use and kept: aliases share their signal's block */
+static const char* block_key(const void* items, size_t i, size_t* length) {
+    *length = sizeof (((recon_block*) NULL)->key);
+    return (const char*) ((recon_block* const*) items)[i]->key;
+}
+
 static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, const msgpack_object** value) {
     recon_block* block;
     char *raw, *data;
-    size_t i, got, size, offset = 0;
+    uint64_t key[2];
+    ptrdiff_t found;
+    size_t got, size, offset = 0;
     recon_status status;
     msgpack_unpack_return ret;
     /* A meld being written is not read back */
@@ -324,11 +370,12 @@ static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, con
     if (!ref->present) {
         return RECON_MISSING_DATA;
     }
-    for (i = 0; i < meld->nblocks; i++) {
-        if (meld->blocks[i]->offset == ref->offset && meld->blocks[i]->length == ref->length) {
-            *value = &(meld->blocks[i]->unpacked.data);
-            return RECON_OK;
-        }
+    key[0] = ref->offset;
+    key[1] = ref->length;
+    found = recon_index_find(&(meld->blockindex), meld->blocks, block_key, (const char*) key, sizeof key);
+    if (found >= 0) {
+        *value = &(meld->blocks[found]->unpacked.data);
+        return RECON_OK;
     }
     /* A block lies after the header and within the file (1.3.3) */
     if (ref->offset < meld->datastart || ref->length > (uint64_t) SIZE_MAX || ref->offset > UINT64_MAX - ref->length) {
@@ -359,8 +406,8 @@ static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, con
         free(data);
         return RECON_OUT_OF_MEMORY;
     }
-    block->offset = ref->offset;
-    block->length = ref->length;
+    block->key[0] = ref->offset;
+    block->key[1] = ref->length;
     block->data = data;
     msgpack_unpacked_init(&(block->unpacked));
     ret = msgpack_unpack_next(&(block->unpacked), data, size, &offset);
@@ -371,6 +418,9 @@ static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, con
         return RECON_DESERIALIZATION_ERROR;
     }
     meld->blocks[meld->nblocks++] = block;
+    if (!recon_index_add(&(meld->blockindex), meld->blocks, block_key, meld->nblocks - 1)) {
+        return RECON_OUT_OF_MEMORY;
+    }
     *value = &(block->unpacked.data);
     return RECON_OK;
 }
@@ -450,15 +500,6 @@ recon_status recon_meld_table_variable(recon_meld_table* table, size_t index, co
     return RECON_OK;
 }
 
-static recon_meld_variable* find_variable(recon_meld_table* table, const char* name) {
-    size_t i;
-    for (i = 0; i < table->nvariables; i++) {
-        if (strcmp(table->variables[i].name, name) == 0) {
-            return &(table->variables[i]);
-        }
-    }
-    return NULL;
-}
 
 recon_status recon_meld_table_variable_meta(recon_meld_table* table, const char* name, recon_meta** meta) {
     recon_meld_variable* variable;
@@ -466,7 +507,7 @@ recon_status recon_meld_table_variable_meta(recon_meld_table* table, const char*
     if (table == NULL || name == NULL || meta == NULL) {
         return RECON_INVALID_ARGUMENT;
     }
-    variable = find_variable(table, name);
+    variable = recon_meld_find_variable(table, name);
     if (variable == NULL) {
         return RECON_NOT_FOUND;
     }
@@ -475,7 +516,15 @@ recon_status recon_meld_table_variable_meta(recon_meld_table* table, const char*
         return status;
     }
     variable->meta->meld = table->meld;
-    recon_meta_set_map(variable->meta, recon_map_find(&(table->vmeta), name));
+    /* vmeta indexed on first use, not searched for each variable */
+    if (!table->vmetaindexed) {
+        if (!recon_index_map(&(table->vmetaindex), &(table->vmeta))) {
+            recon_index_free(&(table->vmetaindex));
+            return RECON_OUT_OF_MEMORY;
+        }
+        table->vmetaindexed = true;
+    }
+    recon_meta_set_map(variable->meta, recon_index_map_find(&(table->vmetaindex), &(table->vmeta), name));
     *meta = variable->meta;
     return RECON_OK;
 }
@@ -525,7 +574,7 @@ static recon_status begin_read(recon_meld_table* table, const char* name, const 
     if (table == NULL || name == NULL || n == NULL || (values == NULL && capacity > 0)) {
         return RECON_INVALID_ARGUMENT;
     }
-    variable = find_variable(table, name);
+    variable = recon_meld_find_variable(table, name);
     if (variable == NULL) {
         return RECON_NOT_FOUND;
     }

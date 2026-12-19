@@ -33,6 +33,11 @@ cmake --install build/gcc --prefix /usr/local
 ```
 
 `cmake --preset sanitize` builds with AddressSanitizer and UndefinedBehaviorSanitizer (clang).
+`cmake --preset fuzz` (clang with libFuzzer, Linux) builds the fuzz targets `fuzz-wall` and
+`fuzz-meld` (`tests/fuzz`): run one on a directory of seed files, e.g. `build/fuzz/bin/fuzz-wall
+corpus -dict=tests/fuzz/recon.dict`. Every other build replays them over the fixtures and
+`tests/fuzz/regressions` as the `fuzz-replay-*` tests; a crash's input belongs in
+`tests/fuzz/regressions` with its fix.
 Without presets: `cmake -S . -B build && cmake --build build && ctest --test-dir build`.
 
 Once installed, use it from CMake:

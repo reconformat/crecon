@@ -14,9 +14,13 @@ option(BUILD_SHARED_LIBS "Build crecon as a shared library" OFF)
 option(CRECON_BUILD_TESTS "Build the crecon tests" ${PROJECT_IS_TOP_LEVEL})
 option(CRECON_BUILD_TOOLS "Build recon-dump and recon-wall2meld" ${PROJECT_IS_TOP_LEVEL})
 option(CRECON_FETCH_MSGPACK "Download and build msgpack-c if no installed copy is found" ON)
-option(CRECON_BZIP2 "Read compressed melds (bzip2): an installed libbz2, else bzip2's sources built into crecon" ON)
+option(CRECON_BZIP2 "Read and write compressed melds (bzip2): an installed libbz2, else bzip2's sources built into crecon" ON)
 option(CRECON_FETCH_BZIP2 "Download bzip2's sources if no installed libbz2 is found" ON)
 option(CRECON_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (gcc/clang)" OFF)
+option(CRECON_FUZZ "Build libFuzzer targets fuzz-wall and fuzz-meld (clang; implies CRECON_SANITIZE)" OFF)
+if(CRECON_FUZZ)
+  set(CRECON_SANITIZE ON)
+endif()
 
 # msgpack-c has no export annotations: export every symbol from its Windows DLL. crecon's
 # exports are marked (CRECON_API), and nothing else is exported.
@@ -165,6 +169,13 @@ if(CRECON_SANITIZE)
   set(CRECON_SANITIZE_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
   target_compile_options(crecon PUBLIC ${CRECON_SANITIZE_FLAGS})
   target_link_options(crecon PUBLIC ${CRECON_SANITIZE_FLAGS})
+endif()
+if(CRECON_FUZZ)
+  if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "CRECON_FUZZ needs clang (libFuzzer)")
+  endif()
+  # Coverage for the fuzzer in crecon itself; the fuzz targets link libFuzzer (tests/CMakeLists.txt)
+  target_compile_options(crecon PRIVATE -fsanitize=fuzzer-no-link)
 endif()
 
 # Install: the library, its headers, a CMake package (find_package(crecon)) and a pkg-config file
