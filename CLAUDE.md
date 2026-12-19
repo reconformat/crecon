@@ -13,7 +13,7 @@ the `wall` and `meld` formats (meld reading C5, writing and wall2meld C6). The f
 CMake (3.20+, presets need 3.25):
 
 ```
-cmake --preset gcc            # or clang, mingw (Windows), msvc (Windows: Ninja + cl, from a Developer Command Prompt), sanitize (clang ASan+UBSan)
+cmake --preset gcc            # or clang, mingw (Windows), msvc (Windows: Ninja + cl, from a Developer Command Prompt), sanitize (clang ASan+UBSan), fuzz (clang libFuzzer, Linux)
 cmake --build --preset gcc
 ctest --preset gcc            # the tests below + install-consumer
 python ../recon-spec/tools/check.py build/gcc/bin/recon-dump   # every recon-spec fixture
@@ -63,13 +63,24 @@ On Windows give `check.py` a Windows path to `recon-dump.exe` (`cygpath -w`).
   every wall fixture converted, compared value for value), all of recon-spec's `fixtures/` copied verbatim into
   `tests/fixtures/` (recon-spec a37d51b; refresh with `cp -r ../recon-spec/fixtures/. tests/fixtures/`), and `install-consumer` (`tests/consumer/run.cmake`: installs into the build
   tree, then builds and runs `tests/consumer/main.c` with `find_package(crecon 2)`).
+- Fuzzing (C7): `tests/fuzz/fuzz_read.c` is one target, `-DFUZZ_WALL` or `-DFUZZ_MELD`: open from
+  memory, read everything every way (every conversion, rows, metadata, objects); the wall target
+  then converts to a meld in memory (a quarter compressed, half float 32, by input size) and reads
+  that back, so it fuzzes the writer too. `CRECON_FUZZ` (preset `fuzz`, clang, implies
+  `CRECON_SANITIZE`) builds `fuzz-wall`/`fuzz-meld` with libFuzzer, crecon itself with
+  `-fsanitize=fuzzer-no-link`. Every build has `fuzz-replay-wall`/`-meld` (`standalone.c`): each
+  fixture and `tests/fuzz/regressions/*` whole, cut at every length to 1 KiB and 64 beyond, and
+  with bytes changed (fewer for files over 16 KiB / 1 MiB, to stay under ~10 s in Debug). The Fuzz
+  workflow (`.github/workflows/fuzz.yml`) runs libFuzzer 2 min/target per push, 30 min weekly,
+  with `tests/fuzz/recon.dict`; crashing inputs are uploaded as artifacts. MinGW clang has no
+  libFuzzer, so libFuzzer only runs in CI here.
 - MinGW's default printf has no `%zu`: the tests define `__USE_MINGW_ANSI_STDIO`.
 - Newer gcc (14+) and clang make implicit function declarations and int-to-pointer assignments
   errors: every internal function needs a prototype in `crecon_impl.h`.
 - CI (`.github/workflows/ci.yml`): Linux gcc/clang × static/shared (plus a pkg-config build),
   installed msgpack-c and libbz2 (no downloads), no bzip2, recon-spec's `check.py` (pinned to
-  a37d51b) against an ASan+UBSan `recon-dump` plus `check_wall2meld.py`, Linux clang ASan+UBSan (leak detection on), Windows MSVC static/shared, Windows MinGW-w64 (MSYS2
-  UCRT64). No macOS (free-plan runners never start).
+  a37d51b) against an ASan+UBSan `recon-dump` plus `check_wall2meld.py`, Linux clang ASan+UBSan (leak detection on), Windows MSVC static/shared, Windows MinGW-w64
+  (MSYS2 UCRT64); `fuzz.yml` (libFuzzer) beside it. No macOS (free-plan runners never start).
 - No local CMake on this machine: `pip install cmake` into a venv works; MinGW gcc/clang/ninja are
   in `C:\Tools\mingw64\bin`. ASan does not work with MinGW, so the sanitizer build is Linux only.
 
@@ -127,7 +138,13 @@ On Windows give `check.py` a Windows path to `recon-dump.exe` (`cygpath -w`).
   the locale's decimal point swapped for `.`, `x*s + o`, booleans unchanged by aff; an invalid
   transform makes only that alias unreadable (`RECON_INVALID_TRANSFORM`).
 - `crecon_util.c` - status and version strings, `recon_packed` (build any msgpack value with
-  msgpack-c's packer), exact key matching (`recon_key_is`), big-endian lengths.
+  msgpack-c's packer), exact key matching (`recon_key_is`), big-endian lengths, and `recon_index`:
+  an open-addressing name index over an array the caller owns (slots hold position + 1; a key's
+  first item wins, as a linear search's would). It indexes wall signals and aliases, meld
+  variables (read and write), the meld block cache (key: offset and length), and the header maps
+  searched per variable (meld `toff` while opening; `vmeta` on first use, walls and melds). Before
+  it, reading a meld of 5,900 variables spent seconds in linear searches (C7's fuzz target found
+  it).
 - msgpack-c usage: strings are `msgpack_pack_str`/`_body` and `via.str`; doubles are read from
   `MSGPACK_OBJECT_FLOAT64` and `FLOAT32` (`via.f64`); `msgpack_unpack_next` returns
   `MSGPACK_UNPACK_SUCCESS` (2) on success and a negative value on error, so compare, don't test truth.
@@ -150,5 +167,7 @@ reads into the caller's array, `recon_io` callbacks, status strings, exported sy
 rows indexed once instead of rescanning every entry per read. C5 (2.1, additive) added the meld
 reader, bzip2, `recon-dump` and recon-spec's conformance check (all 20 fixtures). C6 added the
 meld writer, `recon_wall_to_meld`/`recon_wall2meld` and `recon-wall2meld` (still 2.1, unreleased).
+C7 added the fuzz targets and replay tests, and the name index (fuzzing found the linear
+searches); bzip2 blocks are compressed with a block size fitted to them.
 
 The work plan for modernising all implementations is in `../PLAN.md`.

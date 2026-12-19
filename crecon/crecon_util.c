@@ -202,3 +202,216 @@ void recon_packed_free(recon_packed* packed) {
     msgpack_sbuffer_destroy(&(packed->sbuf));
     free(packed);
 }
+
+/* NAME INDEX */
+
+static uint64_t index_hash(const char* key, size_t length) {
+    /* FNV-1a */
+    uint64_t h = 14695981039346656037ULL;
+    size_t i;
+    for (i = 0; i < length; i++) {
+        h ^= (unsigned char) key[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+void recon_index_free(recon_index* index) {
+    free(index->slots);
+    index->slots = NULL;
+    index->capacity = 0;
+    index->count = 0;
+}
+
+/* The slot for this key: its item's, or the empty one it would go in */
+static size_t index_slot(const size_t* slots, size_t capacity, const void* items, recon_index_key key, const char* name,
+        size_t length) {
+    size_t s = (size_t) index_hash(name, length) & (capacity - 1), l = 0;
+    const char* k;
+    while (slots[s] != 0) {
+        k = key(items, slots[s] - 1, &l);
+        if (k != NULL && l == length && (length == 0 || memcmp(k, name, length) == 0)) {
+            return s;
+        }
+        s = (s + 1) & (capacity - 1);
+    }
+    return s;
+}
+
+bool recon_index_add(recon_index* index, const void* items, recon_index_key key, size_t i) {
+    size_t length = 0, s, j, l = 0, capacity;
+    size_t* slots;
+    const char* name = key(items, i, &length);
+    if (name == NULL) {
+        return true;
+    }
+    /* At most half full */
+    if ((index->count + 1) * 2 > index->capacity) {
+        capacity = index->capacity == 0 ? 16 : index->capacity * 2;
+        if (capacity < index->capacity || capacity > SIZE_MAX / sizeof (size_t)) {
+            return false;
+        }
+        slots = (size_t*) calloc(capacity, sizeof (size_t));
+        if (slots == NULL) {
+            return false;
+        }
+        for (j = 0; j < index->capacity; j++) {
+            if (index->slots[j] != 0) {
+                const char* k = key(items, index->slots[j] - 1, &l);
+                slots[index_slot(slots, capacity, items, key, k, l)] = index->slots[j];
+            }
+        }
+        free(index->slots);
+        index->slots = slots;
+        index->capacity = capacity;
+    }
+    s = index_slot(index->slots, index->capacity, items, key, name, length);
+    if (index->slots[s] == 0) {
+        index->slots[s] = i + 1;
+        index->count++;
+    }
+    return true;
+}
+
+ptrdiff_t recon_index_find(const recon_index* index, const void* items, recon_index_key key, const char* name, size_t length) {
+    size_t s;
+    if (index->capacity == 0) {
+        return -1;
+    }
+    s = index_slot(index->slots, index->capacity, items, key, name, length);
+    return index->slots[s] == 0 ? -1 : (ptrdiff_t) (index->slots[s] - 1);
+}
+
+const char* recon_map_key(const void* items, size_t i, size_t* length) {
+    const msgpack_object* key = &(((const msgpack_object_kv*) items)[i].key);
+    if (key->type != MSGPACK_OBJECT_STR) {
+        return NULL;
+    }
+    *length = key->via.str.size;
+    return key->via.str.ptr;
+}
+
+bool recon_index_map(recon_index* index, const msgpack_object* map) {
+    uint32_t i;
+    if (map == NULL || map->type != MSGPACK_OBJECT_MAP) {
+        return true;
+    }
+    for (i = 0; i < map->via.map.size; i++) {
+        if (!recon_index_add(index, map->via.map.ptr, recon_map_key, i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const msgpack_object* recon_index_map_find(const recon_index* index, const msgpack_object* map, const char* key) {
+    ptrdiff_t i;
+    if (map == NULL || map->type != MSGPACK_OBJECT_MAP) {
+        return NULL;
+    }
+    i = recon_index_find(index, map->via.map.ptr, recon_map_key, key, strlen(key));
+    return i < 0 ? NULL : &(map->via.map.ptr[i].val);
+}
+
+/* UNPACKING UNTRUSTED DATA */
+
+static uint64_t be(const unsigned char* p, size_t n) {
+    uint64_t v = 0;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        v = (v << 8) | p[i];
+    }
+    return v;
+}
+
+/* Whether the value at data[offset] could fit in the bytes there: every array and map declares
+   no more elements than bytes remain (each element takes at least one), and every string, bin
+   and ext no more bytes. msgpack-c allocates a container's declared size before reading it, so a
+   few bytes declaring 2^32 elements would ask for 64 GiB; such data can only be cut short or
+   invalid. One pass, no allocation. */
+static bool msgpack_fits(const unsigned char* data, size_t size, size_t offset) {
+    uint64_t pending = 1, n;
+    size_t pos = offset, head, extra;
+    unsigned char b;
+    while (pending > 0) {
+        if (pos >= size) {
+            return false;
+        }
+        pending--;
+        b = data[pos];
+        head = 1;
+        extra = 0; /* bytes after the head, from a length field */
+        n = 0; /* elements of a container */
+        if (b <= 0x7f || b >= 0xe0 || b == 0xc0 || b == 0xc1 || b == 0xc2 || b == 0xc3) {
+            /* fixint, nil, (never used), false, true */
+        } else if (b <= 0x8f) {
+            n = 2 * (uint64_t) (b & 0x0f);
+        } else if (b <= 0x9f) {
+            n = b & 0x0f;
+        } else if (b <= 0xbf) {
+            extra = b & 0x1f;
+        } else {
+            static const unsigned char heads[] = {
+                /* c4 bin8 */ 2, 3, 5, /* c7 ext8 */ 3, 4, 6, /* ca f32 */ 5, 9,
+                /* cc u8 */ 2, 3, 5, 9, /* d0 i8 */ 2, 3, 5, 9,
+                /* d4 fixext */ 3, 4, 6, 10, 18, /* d9 str8 */ 2, 3, 5,
+                /* dc array16 */ 3, 5, /* de map16 */ 3, 5};
+            head = heads[b - 0xc4];
+            if (head > size - pos) {
+                return false;
+            }
+            switch (b) {
+                case 0xc4: case 0xc5: case 0xc6:
+                    n = be(data + pos + 1, head - 1);
+                    if (n > size - pos - head) {
+                        return false;
+                    }
+                    extra = (size_t) n;
+                    n = 0;
+                    break;
+                case 0xc7: case 0xc8: case 0xc9:
+                    /* length, then a type byte */
+                    n = be(data + pos + 1, head - 2);
+                    if (n > size - pos - head) {
+                        return false;
+                    }
+                    extra = (size_t) n;
+                    n = 0;
+                    break;
+                case 0xd9: case 0xda: case 0xdb:
+                    n = be(data + pos + 1, head - 1);
+                    if (n > size - pos - head) {
+                        return false;
+                    }
+                    extra = (size_t) n;
+                    n = 0;
+                    break;
+                case 0xdc: case 0xdd:
+                    n = be(data + pos + 1, head - 1);
+                    break;
+                case 0xde: case 0xdf:
+                    n = 2 * be(data + pos + 1, head - 1);
+                    break;
+                default:
+                    break;
+            }
+        }
+        if (head > size - pos || extra > size - pos - head) {
+            return false;
+        }
+        pos += head + extra;
+        pending += n;
+        if (pending > size - pos) {
+            return false;
+        }
+    }
+    return true;
+}
+
+msgpack_unpack_return recon_unpack(msgpack_unpacked* result, const char* data, size_t size, size_t* offset) {
+    if (!msgpack_fits((const unsigned char*) data, size, *offset)) {
+        /* As msgpack-c says of a value cut short */
+        return MSGPACK_UNPACK_CONTINUE;
+    }
+    return msgpack_unpack_next(result, data, size, offset);
+}

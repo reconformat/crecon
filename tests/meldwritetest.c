@@ -490,6 +490,71 @@ static void large(bool compress) {
     free(back);
 }
 
+/* MANY VARIABLES: found by name through the index as it grows (and its metadata's) */
+
+static void many_variables(void) {
+    enum { SIGNALS = 5000 };
+    memory m;
+    recon_meld* meld;
+    recon_meld_table* table;
+    recon_meta* meta;
+    char name[32], base[32];
+    double row[2], back[2];
+    int64_t tag;
+    size_t i, n;
+    int wrong = 0;
+    memory_init(&m);
+    meld = create(&m, false, false);
+    if (meld == NULL) {
+        return;
+    }
+    CHECK_OK(recon_meld_add_table(meld, "T", &table));
+    for (i = 0; i < SIGNALS; i++) {
+        snprintf(name, sizeof name, "s%zu", i);
+        CHECK_OK(recon_meld_table_add_signal(table, name));
+        if (i % 10 == 0) {
+            snprintf(name, sizeof name, "a%zu", i);
+            snprintf(base, sizeof base, "s%zu", i);
+            CHECK_OK(recon_meld_table_add_alias(table, name, base, "inv"));
+            CHECK_OK(recon_meld_table_variable_meta(table, name, &meta));
+            CHECK_OK(recon_meta_set_int64(meta, "i", (int64_t) i));
+        }
+    }
+    /* Names already taken, wherever they are in the index */
+    CHECK_STATUS(recon_meld_table_add_signal(table, "s4999"), RECON_NAME_NOT_UNIQUE);
+    CHECK_STATUS(recon_meld_table_add_alias(table, "a0", "s1", NULL), RECON_NAME_NOT_UNIQUE);
+    CHECK_STATUS(recon_meld_table_add_alias(table, "b", "s5000", NULL), RECON_NOT_FOUND);
+    for (i = 0; i < SIGNALS; i++) {
+        snprintf(name, sizeof name, "s%zu", i);
+        row[0] = (double) i;
+        row[1] = (double) i + 0.5;
+        CHECK_OK(recon_meld_table_write_double(table, name, row, 2));
+    }
+    CHECK_OK(recon_meld_close(meld));
+    meld = reopen(&m);
+    if (meld != NULL) {
+        CHECK_OK(recon_meld_find_table(meld, "T", &table));
+        CHECK_OK(recon_meld_table_n_variables(table, &n));
+        CHECK(n == SIGNALS + SIGNALS / 10, "%zu variables", n);
+        /* In reverse, so nothing is found by being next */
+        for (i = SIGNALS; i-- > 0;) {
+            snprintf(name, sizeof name, "s%zu", i);
+            wrong += recon_meld_table_read_double(table, name, back, 2, &n) != RECON_OK || back[1] != (double) i + 0.5;
+            if (i % 10 == 0) {
+                snprintf(name, sizeof name, "a%zu", i);
+                wrong += recon_meld_table_read_double(table, name, back, 2, &n) != RECON_OK || back[1] != -((double) i + 0.5);
+                wrong += recon_meld_table_variable_meta(table, name, &meta) != RECON_OK
+                        || recon_meta_get_int64(meta, "i", &tag) != RECON_OK || tag != (int64_t) i;
+            }
+        }
+        CHECK(wrong == 0, "%d variables read wrong", wrong);
+        CHECK_STATUS(recon_meld_table_read_double(table, "s5000", back, 2, &n), RECON_NOT_FOUND);
+        CHECK_STATUS(recon_meld_table_read_double(table, "", back, 2, &n), RECON_NOT_FOUND);
+        CHECK_OK(recon_meld_close(meld));
+    }
+    free(m.data);
+}
+
 /* FIXTURES WRITTEN AGAIN */
 
 /* Two metadata maps: the same entries in the same order */
@@ -807,6 +872,7 @@ int main(int argc, char** argv) {
     }
     missing();
     errors();
+    many_variables();
     large(false);
     if (recon_supports_compression()) {
         large(true);

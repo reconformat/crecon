@@ -1,0 +1,61 @@
+# Copyright (c) 2026 CAE Tech Limited
+# SPDX-License-Identifier: MIT
+# libFuzzer on crecon's readers (tests/fuzz/fuzz_read.c), built with ASan + UBSan: two minutes a
+# target on every push and pull request, half an hour a week. Seeded with the fixtures and the
+# saved regressions. A crash fails the job and its input is uploaded as an artifact: add it to
+# tests/fuzz/regressions/ with the fix, so every build replays it (fuzz-replay-* tests).
+name: Fuzz
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: '1800'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: libFuzzer ${{ matrix.kind }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [wall, meld]
+    env:
+      SECONDS_PER_TARGET: ${{ github.event.inputs.seconds || (github.event_name == 'schedule' && '1800') || '120' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: lukka/get-cmake@v4.5.1
+      - run: cmake --preset fuzz
+      - run: cmake --build --preset fuzz --target fuzz-${{ matrix.kind }}
+      - name: Seed corpus
+        run: |
+          mkdir -p corpus artifacts
+          ext=${{ matrix.kind == 'wall' && 'wll' || 'mld' }}
+          for f in tests/fixtures/*/*.$ext tests/fuzz/regressions/*.$ext; do
+            [ -f "$f" ] && cp "$f" "corpus/$(basename "$(dirname "$f")")-$(basename "$f")"
+          done
+          ls -l corpus
+      - name: Fuzz for ${{ env.SECONDS_PER_TARGET }} s
+        run: |
+          build/fuzz/bin/fuzz-${{ matrix.kind }} corpus \
+            -dict=tests/fuzz/recon.dict -max_total_time=$SECONDS_PER_TARGET \
+            -max_len=65536 -timeout=20 -rss_limit_mb=2048 -print_final_stats=1 \
+            -artifact_prefix=artifacts/
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-${{ matrix.kind }}-crash
+          path: artifacts/

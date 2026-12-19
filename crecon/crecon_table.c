@@ -38,6 +38,9 @@ void recon_wall_table_free(recon_wall_table* table) {
         meta_free(table->signals[i].meta);
     }
     free(table->signals);
+    recon_index_free(&(table->signalindex));
+    recon_index_free(&(table->aliasindex));
+    recon_index_free(&(table->vmetaindex));
     for (i = 0; i < table->naliases; i++) {
         free(table->aliases[i].name);
         free(table->aliases[i].signal);
@@ -66,24 +69,24 @@ recon_status recon_wall_add_table(recon_wall* wall, const char* name, recon_wall
     return recon_wall_table_new(wall, name, table);
 }
 
+static const char* signal_key(const void* items, size_t i, size_t* length) {
+    const char* name = ((const recon_signal*) items)[i].name;
+    *length = strlen(name);
+    return name;
+}
+
+static const char* alias_key(const void* items, size_t i, size_t* length) {
+    const char* name = ((const recon_alias*) items)[i].name;
+    *length = strlen(name);
+    return name;
+}
+
 static long find_signal(const recon_wall_table* table, const char* name) {
-    size_t i;
-    for (i = 0; i < table->nsignals; i++) {
-        if (strcmp(table->signals[i].name, name) == 0) {
-            return (long) i;
-        }
-    }
-    return -1;
+    return (long) recon_index_find(&(table->signalindex), table->signals, signal_key, name, strlen(name));
 }
 
 static long find_alias(const recon_wall_table* table, const char* name) {
-    size_t i;
-    for (i = 0; i < table->naliases; i++) {
-        if (strcmp(table->aliases[i].name, name) == 0) {
-            return (long) i;
-        }
-    }
-    return -1;
+    return (long) recon_index_find(&(table->aliasindex), table->aliases, alias_key, name, strlen(name));
 }
 
 recon_status recon_wall_table_add_signal_unchecked(recon_wall_table* table, const char* name) {
@@ -97,6 +100,10 @@ recon_status recon_wall_table_add_signal_unchecked(recon_wall_table* table, cons
     }
     table->signals[table->nsignals].name = copy;
     table->signals[table->nsignals].meta = NULL;
+    if (!recon_index_add(&(table->signalindex), table->signals, signal_key, table->nsignals)) {
+        free(copy);
+        return RECON_OUT_OF_MEMORY;
+    }
     table->nsignals++;
     return RECON_OK;
 }
@@ -113,6 +120,12 @@ recon_status recon_wall_table_add_alias_unchecked(recon_wall_table* table, const
     /* "" is no transform (8.1) */
     alias->transform = transform != NULL && transform[0] != '\0' ? recon_strdup(transform) : NULL;
     if (alias->name == NULL || alias->signal == NULL || (transform != NULL && transform[0] != '\0' && alias->transform == NULL)) {
+        free(alias->name);
+        free(alias->signal);
+        free(alias->transform);
+        return RECON_OUT_OF_MEMORY;
+    }
+    if (!recon_index_add(&(table->aliasindex), table->aliases, alias_key, table->naliases)) {
         free(alias->name);
         free(alias->signal);
         free(alias->transform);
@@ -243,7 +256,15 @@ recon_status recon_wall_table_variable_meta(recon_wall_table* table, const char*
         return status;
     }
     if (table->wall->reading) {
-        recon_meta_set_map(*slot, recon_map_find(&(table->vmeta), variable));
+        /* vmeta indexed on first use, not searched for each variable */
+        if (!table->vmetaindexed) {
+            if (!recon_index_map(&(table->vmetaindex), &(table->vmeta))) {
+                recon_index_free(&(table->vmetaindex));
+                return RECON_OUT_OF_MEMORY;
+            }
+            table->vmetaindexed = true;
+        }
+        recon_meta_set_map(*slot, recon_index_map_find(&(table->vmetaindex), &(table->vmeta), variable));
     }
     *meta = *slot;
     return RECON_OK;

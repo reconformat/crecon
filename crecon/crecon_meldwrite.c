@@ -130,14 +130,9 @@ recon_status recon_meld_add_table(recon_meld* meld, const char* name, recon_meld
     return RECON_OK;
 }
 
-static ptrdiff_t find_variable_index(const recon_meld_table* table, const char* name) {
-    size_t i;
-    for (i = 0; i < table->nvariables; i++) {
-        if (strcmp(table->variables[i].name, name) == 0) {
-            return (ptrdiff_t) i;
-        }
-    }
-    return -1;
+static ptrdiff_t find_variable_index(recon_meld_table* table, const char* name) {
+    recon_meld_variable* variable = recon_meld_find_variable(table, name);
+    return variable == NULL ? -1 : variable - table->variables;
 }
 
 static recon_status add_variable(recon_meld_table* table, const char* name, ptrdiff_t signal, const char* transform) {
@@ -158,6 +153,12 @@ static recon_status add_variable(recon_meld_table* table, const char* name, ptrd
         return RECON_OUT_OF_MEMORY;
     }
     table->nvariables++;
+    if (!recon_meld_index_variable(table)) {
+        table->nvariables--;
+        free(variable->name);
+        free(variable->transform);
+        return RECON_OUT_OF_MEMORY;
+    }
     return RECON_OK;
 }
 

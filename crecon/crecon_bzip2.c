@@ -91,7 +91,9 @@ recon_status recon_bzip2(const char* in, size_t size, char** out, size_t* outsiz
         return RECON_OUT_OF_MEMORY;
     }
     memset(&s, 0, sizeof s);
-    if (BZ2_bzCompressInit(&s, 9, 0, 0) != BZ_OK) {
+    /* Block size in 100 kB: no larger than the data needs (the same output, as one block either
+       way, with far less memory to write and to read), up to bzip2's best, 9 */
+    if (BZ2_bzCompressInit(&s, size >= 800000 ? 9 : (int) (size / 100000) + 1, 0, 0) != BZ_OK) {
         free(buffer);
         return RECON_OUT_OF_MEMORY;
     }

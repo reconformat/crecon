@@ -8,6 +8,15 @@
 #include <string.h>
 #include <stddef.h>
 
+/* A name index over an array the caller owns: open addressing, each slot an array position + 1.
+   key gives item i's key bytes (NULL: not indexed). A key already present keeps its first item,
+   as a linear search would. The array may move between calls; pass it each time. */
+typedef const char* (*recon_index_key)(const void* items, size_t i, size_t* length);
+typedef struct {
+    size_t* slots;
+    size_t capacity, count;
+} recon_index;
+
 /* A growable array of n elements of the given size: makes room for one more */
 int recon_grow(void** array, size_t* alloc, size_t n, size_t size);
 
@@ -52,6 +61,9 @@ struct recon_wall_table {
     size_t nsignals, asignals;
     recon_alias* aliases;
     size_t naliases, aaliases;
+    recon_index signalindex, aliasindex; /* by name */
+    recon_index vmetaindex; /* vmeta's keys, made on first use */
+    bool vmetaindexed;
     recon_meta meta;
     /* Reading: vmeta from the header, and each row (an array of nsignals values) in file order */
     msgpack_object vmeta;
@@ -180,7 +192,7 @@ typedef struct {
 
 /* A block read and decoded */
 typedef struct {
-    uint64_t offset, length;
+    uint64_t key[2]; /* offset, length: the block cache's key (recon_meld.blockindex) */
     char* data;
     msgpack_unpacked unpacked;
 } recon_block;
@@ -201,6 +213,9 @@ struct recon_meld_table {
     msgpack_object vmeta;
     recon_meld_variable* variables;
     size_t nvariables, avariables;
+    recon_index names; /* variables by name */
+    recon_index vmetaindex; /* vmeta's keys, made on first use */
+    bool vmetaindexed;
     /* Writing: the length of the first column written */
     size_t nrows;
     bool hasrows;
@@ -241,6 +256,7 @@ struct recon_meld {
     size_t nobjects, aobjects;
     recon_block** blocks;
     size_t nblocks, ablocks;
+    recon_index blockindex;
 };
 
 /* bzip2: decompresses every stream in the input into a new buffer; RECON_UNSUPPORTED without
@@ -255,6 +271,9 @@ recon_status recon_meld_can_declare(recon_meld* meld);
  * RECON_MISSING_DATA if a signal or object was never written, RECON_INCOMPLETE_FIELD if an
  * object's fields were not ended */
 recon_status recon_meld_finish(recon_meld* meld);
+/* A table's variable by name (its index), or NULL; the last variable added to the index */
+recon_meld_variable* recon_meld_find_variable(recon_meld_table* table, const char* name);
+bool recon_meld_index_variable(recon_meld_table* table);
 /* Packs a value, doubles as float 32 when single (in arrays and maps too) */
 void recon_pack_value(msgpack_packer* pk, const msgpack_object* o, bool single);
 
@@ -266,6 +285,22 @@ void recon_pack_string(msgpack_packer* pk, const char* s);
 bool recon_key_is(const msgpack_object* key, const char* name);
 /* A map's value for a key, or NULL (also when it is not a map) */
 const msgpack_object* recon_map_find(const msgpack_object* map, const char* key);
+
+/* msgpack_unpack_next for data from a file: a value whose arrays, maps, strings, bins or exts
+   declare more than the bytes left could hold is MSGPACK_UNPACK_CONTINUE (cut short), never
+   given to msgpack-c, which would allocate the declared size first */
+msgpack_unpack_return recon_unpack(msgpack_unpacked* result, const char* data, size_t size, size_t* offset);
+
+/* recon_index (declared above) */
+void recon_index_free(recon_index* index);
+bool recon_index_add(recon_index* index, const void* items, recon_index_key key, size_t i);
+/* Item position, or -1 */
+ptrdiff_t recon_index_find(const recon_index* index, const void* items, recon_index_key key, const char* name, size_t length);
+/* Every key of a msgpack map (items: the map's msgpack_object_kv array); string keys only */
+const char* recon_map_key(const void* items, size_t i, size_t* length);
+/* A map indexed (once, by the caller) and searched: the value or NULL */
+bool recon_index_map(recon_index* index, const msgpack_object* map);
+const msgpack_object* recon_index_map_find(const recon_index* index, const msgpack_object* map, const char* key);
 void recon_put_u32(uint32_t value, char* bytes);
 uint32_t recon_get_u32(const unsigned char* bytes);
 
