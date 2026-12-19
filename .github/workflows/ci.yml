@@ -78,6 +78,9 @@ jobs:
       - run: cmake --preset sanitize
       - run: cmake --build --preset sanitize
       - run: python3 recon-spec/tools/check.py build/sanitize/bin/recon-dump
+      # Melds crecon writes, read by recon-spec's reference reader (and recon-dump)
+      - run: python3 -m pip install msgpack
+      - run: python3 tests/conformance/check_wall2meld.py recon-spec build/sanitize/bin/recon-wall2meld build/sanitize/bin/recon-dump
 
   sanitize:
     # With leak detection (ASAN_OPTIONS in the sanitize test preset)

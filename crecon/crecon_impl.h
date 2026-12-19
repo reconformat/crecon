@@ -6,14 +6,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 
 /* A growable array of n elements of the given size: makes room for one more */
 int recon_grow(void** array, size_t* alloc, size_t n, size_t size);
 
-/* Metadata: written as packed key/value pairs, read from a map in the header. wall is the
- * wall it belongs to, or NULL for a meld (read only). */
+/* Metadata: written as packed key/value pairs, read from a map in the header. wall or meld is
+ * its owner, which says whether it can still be written. */
 struct recon_meta {
     recon_wall* wall;
+    recon_meld* meld;
     msgpack_sbuffer sbuf;
     msgpack_packer pk;
     uint32_t n;
@@ -188,6 +190,8 @@ typedef struct {
     char* transform; /* NULL for none */
     recon_block_ref block;
     recon_meta* meta;
+    /* Writing: an alias's signal (its index), or -1 for a signal */
+    ptrdiff_t signal;
 } recon_meld_variable;
 
 struct recon_meld_table {
@@ -197,6 +201,9 @@ struct recon_meld_table {
     msgpack_object vmeta;
     recon_meld_variable* variables;
     size_t nvariables, avariables;
+    /* Writing: the length of the first column written */
+    size_t nrows;
+    bool hasrows;
 };
 
 struct recon_meld_object {
@@ -204,14 +211,29 @@ struct recon_meld_object {
     char* name;
     recon_meta meta;
     recon_block_ref block;
+    /* Writing: the fields of the entry being written, packed as key/value pairs */
+    bool begun;
+    msgpack_sbuffer fields;
+    msgpack_packer pk;
+    uint32_t nfields;
+    char** fieldnames;
+    size_t afieldnames;
 };
 
 struct recon_meld {
     recon_io io;
+    bool reading;
     char* headerdata;
     msgpack_unpacked header;
     uint64_t datastart;
     bool compressed;
+    /* Writing: doubles stored as float 32; the header written; the end of the data written; the
+     * header's length; the first write error, after which nothing more is written */
+    bool single;
+    bool finalized;
+    uint64_t end;
+    uint32_t headersize;
+    recon_status failed;
     recon_meta meta;
     recon_meld_table** tables;
     size_t ntables, atables;
@@ -224,6 +246,17 @@ struct recon_meld {
 /* bzip2: decompresses every stream in the input into a new buffer; RECON_UNSUPPORTED without
  * bzip2, RECON_DESERIALIZATION_ERROR if the data is not complete bzip2 */
 recon_status recon_bunzip2(const char* in, size_t size, char** out, size_t* outsize);
+/* bzip2: compresses the input as one stream into a new buffer; RECON_UNSUPPORTED without bzip2 */
+recon_status recon_bzip2(const char* in, size_t size, char** out, size_t* outsize);
+
+/* Whether a meld's declarations can still change: written, not finalized */
+recon_status recon_meld_can_declare(recon_meld* meld);
+/* At close of a meld being written: finalizes if not yet, rewrites the header with the offsets;
+ * RECON_MISSING_DATA if a signal or object was never written, RECON_INCOMPLETE_FIELD if an
+ * object's fields were not ended */
+recon_status recon_meld_finish(recon_meld* meld);
+/* Packs a value, doubles as float 32 when single (in arrays and maps too) */
+void recon_pack_value(msgpack_packer* pk, const msgpack_object* o, bool single);
 
 /* Strings */
 char* recon_strdup(const char* s);

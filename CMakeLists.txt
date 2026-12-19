@@ -12,7 +12,7 @@ include(FetchContent)
 
 option(BUILD_SHARED_LIBS "Build crecon as a shared library" OFF)
 option(CRECON_BUILD_TESTS "Build the crecon tests" ${PROJECT_IS_TOP_LEVEL})
-option(CRECON_BUILD_TOOLS "Build recon-dump" ${PROJECT_IS_TOP_LEVEL})
+option(CRECON_BUILD_TOOLS "Build recon-dump and recon-wall2meld" ${PROJECT_IS_TOP_LEVEL})
 option(CRECON_FETCH_MSGPACK "Download and build msgpack-c if no installed copy is found" ON)
 option(CRECON_BZIP2 "Read compressed melds (bzip2): an installed libbz2, else bzip2's sources built into crecon" ON)
 option(CRECON_FETCH_BZIP2 "Download bzip2's sources if no installed libbz2 is found" ON)
@@ -56,6 +56,7 @@ set(CRECON_SOURCES
   crecon/crecon_column.c
   crecon/crecon_io.c
   crecon/crecon_meld.c
+  crecon/crecon_meldwrite.c
   crecon/crecon_meta.c
   crecon/crecon_object.c
   crecon/crecon_table.c
@@ -205,17 +206,24 @@ configure_file(cmake/crecon.pc.in ${CMAKE_CURRENT_BINARY_DIR}/crecon.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/crecon.pc
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
-# recon-dump FILE: canonical JSON (recon-spec fixtures/README.md), for recon-spec's check.py
+# recon-dump FILE: canonical JSON (recon-spec fixtures/README.md), for recon-spec's check.py;
+# recon-wall2meld [-z] [-s] WALL MELD
 if(CRECON_BUILD_TOOLS)
-  add_executable(recon-dump tools/recon-dump.c)
-  target_link_libraries(recon-dump PRIVATE crecon::crecon)
-  if(MSVC)
-    target_compile_definitions(recon-dump PRIVATE _CRT_SECURE_NO_WARNINGS)
-  endif()
-  if(UNIX)
-    target_link_libraries(recon-dump PRIVATE m)
-  endif()
-  install(TARGETS recon-dump RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  foreach(tool recon-dump recon-wall2meld)
+    add_executable(${tool} tools/${tool}.c)
+    target_link_libraries(${tool} PRIVATE crecon::crecon)
+    if(MSVC)
+      target_compile_definitions(${tool} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    if(MINGW)
+      # printf with %zu
+      target_compile_definitions(${tool} PRIVATE __USE_MINGW_ANSI_STDIO=1)
+    endif()
+    if(UNIX)
+      target_link_libraries(${tool} PRIVATE m)
+    endif()
+    install(TARGETS ${tool} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  endforeach()
 endif()
 
 if(CRECON_BUILD_TESTS)

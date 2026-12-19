@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 `crecon` is the C implementation of the recon simulation-results formats. It reads and writes
-the `wall` format and reads the `meld` format (C5); meld writing is C6. The format specification lives in
+the `wall` and `meld` formats (meld reading C5, writing and wall2meld C6). The format specification lives in
 `../recon-spec/SPEC.md` plus the normative `../recon-spec/CLARIFICATIONS.md` (github.com/reconformat/recon-spec). Sibling implementations: `../pyrecon` (reference), `../jrecon` (Java).
 
 ## Build
@@ -38,6 +38,11 @@ On Windows give `check.py` a Windows path to `recon-dump.exe` (`cygpath -w`).
 - `recon-dump` (`tools/recon-dump.c`, `CRECON_BUILD_TOOLS`): a wall or meld as recon-spec's
   canonical JSON (doubles `%.17g`, a `.0` added to whole ones; invalid UTF-8 replaced per maximal
   invalid part, as Python's "replace"; non-string keys written as Python's json writes them).
+  `recon-wall2meld [-z] [-s] WALL MELD` (`tools/recon-wall2meld.c`).
+- `tests/conformance/check_wall2meld.py RECON_SPEC WALL2MELD [DUMP]`: every wall fixture
+  converted (plain and `-z`) and read by recon-spec's `reference_reader.py` (needs `pip install
+  msgpack`) and recon-dump, against expected.json. pyrecon and tsrecon also read crecon's melds
+  (checked by hand when C6 was written).
 - msgpack-c (the C library, 6.x or 7.x, CMake package and target `msgpack-c`) is a public
   dependency: `crecon.h` includes `<msgpack.h>` and its API takes `msgpack_packer`/`msgpack_object`.
   An installed copy is used if found (`CMAKE_PREFIX_PATH`), else 7.0.2 is downloaded and built
@@ -52,7 +57,10 @@ On Windows give `check.py` a Windows path to `recon-dump.exe` (`cygpath -w`).
   `fixturetest.c` (recon-spec's wall fixtures), `meldtest.c` (melds built in memory: aliases
   sharing a block, missing data, blocks outside the file or over the header, short columns,
   blocks of the wrong type, invalid transforms, opening failures; the compressed fixture with and
-  without bzip2, and with a damaged byte), all of recon-spec's `fixtures/` copied verbatim into
+  without bzip2, and with a damaged byte), `meldwritetest.c` (every value type, aliases,
+  metadata, objects, float 32 storage, compression, missing data, a writer stopped before close,
+  the errors, a failing io, 20000 x 20 doubles; every meld fixture read and written again and
+  every wall fixture converted, compared value for value), all of recon-spec's `fixtures/` copied verbatim into
   `tests/fixtures/` (recon-spec a37d51b; refresh with `cp -r ../recon-spec/fixtures/. tests/fixtures/`), and `install-consumer` (`tests/consumer/run.cmake`: installs into the build
   tree, then builds and runs `tests/consumer/main.c` with `find_package(crecon 2)`).
 - MinGW's default printf has no `%zu`: the tests define `__USE_MINGW_ANSI_STDIO`.
@@ -60,7 +68,7 @@ On Windows give `check.py` a Windows path to `recon-dump.exe` (`cygpath -w`).
   errors: every internal function needs a prototype in `crecon_impl.h`.
 - CI (`.github/workflows/ci.yml`): Linux gcc/clang × static/shared (plus a pkg-config build),
   installed msgpack-c and libbz2 (no downloads), no bzip2, recon-spec's `check.py` (pinned to
-  a37d51b) against an ASan+UBSan `recon-dump`, Linux clang ASan+UBSan (leak detection on), Windows MSVC static/shared, Windows MinGW-w64 (MSYS2
+  a37d51b) against an ASan+UBSan `recon-dump` plus `check_wall2meld.py`, Linux clang ASan+UBSan (leak detection on), Windows MSVC static/shared, Windows MinGW-w64 (MSYS2
   UCRT64). No macOS (free-plan runners never start).
 - No local CMake on this machine: `pip install cmake` into a venv works; MinGW gcc/clang/ninja are
   in `C:\Tools\mingw64\bin`. ASan does not work with MinGW, so the sanitizer build is Linux only.
@@ -96,6 +104,17 @@ On Windows give `check.py` a Windows path to `recon-dump.exe` (`cygpath -w`).
   unpacked, and kept in `meld->blocks` keyed by offset and length, so aliases reuse their signal's.
   A column must be an array of the table's row count (the first variable with data); an object a
   map. `recon_meta.wall` is NULL for meld metadata (read only).
+- `crecon_meldwrite.c` - meld writing, on the same `recon_meld` handle (`reading` false; reads
+  refused with `RECON_WRONG_MODE`, `load_block` checks). Declarations are `recon_meld_table`
+  variables in declaration order, an alias holding its signal's index (`signal`, -1 for a
+  signal). The header (`pack_header`) is written at finalize with a 9-byte placeholder for each
+  `i`/`l` (fixstr `"????????"`) and rewritten at close (`recon_meld_finish`, from
+  `recon_meld_close`) with 9-byte uint 64s: the same length, no padding, no 4 GiB limit, and a
+  stopped writer leaves placeholders (6.4). Blocks are appended at `meld->end` as written
+  (bzip2'd when `compressed`); the first write error is kept in `failed` and returned by every
+  later write. `single` packs doubles as float 32 (also inside values, `recon_pack_value`).
+  `recon_wall_to_meld` declares objects then tables, finalizes, writes objects then columns
+  (`read_value` -> `write_value`, so types are kept); aliases with invalid transforms are skipped.
 - `crecon_column.c` - `recon_column` (a wall column: a value index into each row; a meld column:
   one array) and the conversions every `read_*` and `column_type` uses, for walls and melds alike.
 - `crecon_bzip2.c` - `recon_bunzip2`: every concatenated stream in a block, output grown as
@@ -129,6 +148,7 @@ reads, ownership and leaks were unchecked. C4 made the API 2.0 (breaking, decisi
 handles, no up-front counts, int64/uint64/float/bool/nil/any-value writers and readers, column
 reads into the caller's array, `recon_io` callbacks, status strings, exported symbols marked, and
 rows indexed once instead of rescanning every entry per read. C5 (2.1, additive) added the meld
-reader, bzip2, `recon-dump` and recon-spec's conformance check (all 20 fixtures).
+reader, bzip2, `recon-dump` and recon-spec's conformance check (all 20 fixtures). C6 added the
+meld writer, `recon_wall_to_meld`/`recon_wall2meld` and `recon-wall2meld` (still 2.1, unreleased).
 
 The work plan for modernising all implementations is in `../PLAN.md`.

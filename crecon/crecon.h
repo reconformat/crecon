@@ -24,7 +24,7 @@
  */
 
 /*
- * crecon 2: reading and writing recon wall files, and reading meld files (recon-spec SPEC.md and
+ * crecon 2: reading and writing recon wall and meld files (recon-spec SPEC.md and
  * CLARIFICATIONS.md).
  *
  * Every function returns a recon_status: RECON_OK (0) or a negative error code, which
@@ -63,6 +63,15 @@
  *     recon_meld_find_table(meld, "run", &mtable);
  *     recon_meld_table_n_rows(mtable, &n);
  *     recon_meld_table_read_double(mtable, "x_mm", x_mm, n, &n);
+ *     recon_meld_close(meld);
+ *
+ * Writing a meld: declare, then each signal's column once (recon_wall2meld converts a wall):
+ *
+ *     recon_meld_create("run.mld", NULL, &meld);
+ *     recon_meld_add_table(meld, "run", &mtable);
+ *     recon_meld_table_add_signal(mtable, "x");
+ *     recon_meld_table_add_alias(mtable, "x_mm", "x", "aff(1000,0)");
+ *     recon_meld_table_write_double(mtable, "x", x, n);
  *     recon_meld_close(meld);
  */
 #ifndef CRECON_H
@@ -287,7 +296,7 @@ extern "C" {
     CRECON_API recon_status recon_wall_object_field(recon_wall_object* object, size_t index, const char** name, msgpack_object* value);
     CRECON_API recon_status recon_wall_object_find_field(recon_wall_object* object, const char* name, msgpack_object* value);
 
-    /* MELD FILES (reading)
+    /* MELD FILES (reading; writing is below)
      *
      * A meld holds each variable (signal or alias) and each object as one block, found through its
      * header, so reading one column reads only that column's bytes. Opening reads the header
@@ -339,6 +348,75 @@ extern "C" {
     /* A field's name (its bytes, not NUL-terminated; NULL if the key is not a string) and value */
     CRECON_API recon_status recon_meld_object_field(recon_meld_object* object, size_t index, const char** name, size_t* name_length, msgpack_object* value);
     CRECON_API recon_status recon_meld_object_find_field(recon_meld_object* object, const char* name, msgpack_object* value);
+
+    /* MELD FILES (writing)
+     *
+     * Two stages, as for walls: declare tables, signals, aliases, objects and metadata; then
+     * write. The header is written at finalize (or by the first column or object written), with
+     * room for every offset, and rewritten in place at close. Each signal's column is written
+     * once, whole (all of a table's columns the same length); an alias is stored as its signal's
+     * data with its own transform. Each object's fields are written once, as one entry.
+     *
+     * recon_meld_close returns RECON_MISSING_DATA if a signal or object was never written (the
+     * file is complete, and readers report those as missing), RECON_INCOMPLETE_FIELD if an
+     * object's fields were begun and not ended (they are dropped). A meld whose writer stopped
+     * before close reads as if nothing had been written, its header and metadata intact.
+     */
+    typedef struct {
+        /* Every data block compressed with bzip2 (RECON_UNSUPPORTED if crecon has no bzip2) */
+        bool compress;
+        /* Doubles stored as float 32 (columns and objects; the header's metadata is not) */
+        bool single;
+    } recon_meld_options;
+
+    /* Creates (or replaces) a meld file; options may be NULL (uncompressed, float 64) */
+    CRECON_API recon_status recon_meld_create(const char* path, const recon_meld_options* options, recon_meld** meld);
+    /* Creates a meld written through callbacks (write_at). The io is copied; its close is called
+     * by recon_meld_close. */
+    CRECON_API recon_status recon_meld_create_io(const recon_io* io, const recon_meld_options* options, recon_meld** meld);
+    /* Writes the header; after it nothing more can be declared */
+    CRECON_API recon_status recon_meld_finalize(recon_meld* meld);
+
+    /* Tables and objects share one namespace; signals and aliases one per table; an alias's base
+     * is a signal; transforms as for walls */
+    CRECON_API recon_status recon_meld_add_table(recon_meld* meld, const char* name, recon_meld_table** table);
+    CRECON_API recon_status recon_meld_table_add_signal(recon_meld_table* table, const char* name);
+    CRECON_API recon_status recon_meld_table_add_alias(recon_meld_table* table, const char* name, const char* signal, const char* transform);
+    CRECON_API recon_status recon_meld_add_object(recon_meld* meld, const char* name, recon_meld_object** object);
+
+    /* A signal's column of n values. RECON_TYPE_MISMATCH for an alias, RECON_ALREADY_DEFINED if
+     * written before, RECON_INCOMPLETE_ROW for a length other than the table's columns so far.
+     * _double writes float 64 (float 32 if the meld is single), _float float 32, _string NULL
+     * as nil, _value any msgpack values (see recon_packed). */
+    CRECON_API recon_status recon_meld_table_write_double(recon_meld_table* table, const char* signal, const double* values, size_t n);
+    CRECON_API recon_status recon_meld_table_write_float(recon_meld_table* table, const char* signal, const float* values, size_t n);
+    CRECON_API recon_status recon_meld_table_write_int64(recon_meld_table* table, const char* signal, const int64_t* values, size_t n);
+    CRECON_API recon_status recon_meld_table_write_uint64(recon_meld_table* table, const char* signal, const uint64_t* values, size_t n);
+    CRECON_API recon_status recon_meld_table_write_bool(recon_meld_table* table, const char* signal, const bool* values, size_t n);
+    CRECON_API recon_status recon_meld_table_write_string(recon_meld_table* table, const char* signal, const char* const* values, size_t n);
+    CRECON_API recon_status recon_meld_table_write_value(recon_meld_table* table, const char* signal, const msgpack_object* values, size_t n);
+
+    /* An object's fields: begin, write_* (each field once), end. A meld object is written once;
+     * it may have no fields. */
+    CRECON_API recon_status recon_meld_object_begin_fields(recon_meld_object* object);
+    CRECON_API recon_status recon_meld_object_write_double(recon_meld_object* object, const char* field, double value);
+    CRECON_API recon_status recon_meld_object_write_int64(recon_meld_object* object, const char* field, int64_t value);
+    CRECON_API recon_status recon_meld_object_write_bool(recon_meld_object* object, const char* field, bool value);
+    CRECON_API recon_status recon_meld_object_write_string(recon_meld_object* object, const char* field, const char* value);
+    CRECON_API recon_status recon_meld_object_write_value(recon_meld_object* object, const char* field, const msgpack_object* value);
+    CRECON_API recon_status recon_meld_object_end_fields(recon_meld_object* object);
+    CRECON_API recon_status recon_meld_object_cancel_fields(recon_meld_object* object);
+
+    /* WALL TO MELD
+     *
+     * recon_wall_to_meld copies a wall opened for reading into a meld just created (nothing
+     * declared): metadata, tables, signals, aliases, objects (their fields as the wall applies
+     * them), and every column, values as stored. It neither finalizes the wall nor closes
+     * either. An alias a meld cannot store (one with an invalid transform) is left out and
+     * counted in skipped (may be NULL). recon_wall2meld does it file to file.
+     */
+    CRECON_API recon_status recon_wall_to_meld(recon_wall* wall, recon_meld* meld, size_t* skipped);
+    CRECON_API recon_status recon_wall2meld(const char* wall_path, const char* meld_path, const recon_meld_options* options, size_t* skipped);
 
     /* METADATA
      *

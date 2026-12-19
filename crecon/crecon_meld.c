@@ -31,6 +31,12 @@ static void table_free(recon_meld_table* table) {
 }
 
 static void object_free(recon_meld_object* object) {
+    uint32_t i;
+    for (i = 0; i < object->nfields; i++) {
+        free(object->fieldnames[i]);
+    }
+    free(object->fieldnames);
+    msgpack_sbuffer_destroy(&(object->fields));
     recon_meta_destroy(&(object->meta));
     free(object->name);
     free(object);
@@ -60,7 +66,7 @@ static void meld_free(recon_meld* meld) {
 
 static recon_status meld_close_free(recon_meld* meld, recon_status status) {
     if (meld->io.close != NULL && meld->io.close(meld->io.context) != 0 && status == RECON_OK) {
-        status = RECON_READ_ERROR;
+        status = meld->reading ? RECON_READ_ERROR : RECON_WRITE_ERROR;
     }
     meld_free(meld);
     return status;
@@ -120,6 +126,7 @@ static recon_status read_table(recon_meld* meld, const msgpack_object* key, cons
     table->meld = meld;
     table->name = recon_str_copy(key);
     recon_meta_init(&(table->meta), NULL);
+    table->meta.meld = meld;
     meld->tables[meld->ntables++] = table;
     if (table->name == NULL) {
         return RECON_DESERIALIZATION_ERROR;
@@ -176,6 +183,7 @@ static recon_status read_object(recon_meld* meld, const msgpack_object* key, con
     object->meld = meld;
     object->name = recon_str_copy(key);
     recon_meta_init(&(object->meta), NULL);
+    object->meta.meld = meld;
     meld->objects[meld->nobjects++] = object;
     if (object->name == NULL) {
         return RECON_DESERIALIZATION_ERROR;
@@ -231,7 +239,9 @@ recon_status recon_meld_open_io(const recon_io* io, recon_meld** out) {
     }
     meld->io = *io;
     msgpack_unpacked_init(&(meld->header));
+    meld->reading = true;
     recon_meta_init(&(meld->meta), NULL);
+    meld->meta.meld = meld;
     status = recon_io_read(io, 0, fixed, RECON_FIXED_HEADER, &got);
     if (status != RECON_OK) {
         return meld_close_free(meld, status);
@@ -275,7 +285,11 @@ recon_status recon_meld_open(const char* path, recon_meld** out) {
 }
 
 recon_status recon_meld_close(recon_meld* meld) {
-    return meld == NULL ? RECON_OK : meld_close_free(meld, RECON_OK);
+    if (meld == NULL) {
+        return RECON_OK;
+    }
+    /* Being written: the header rewritten with the offsets (crecon_meldwrite.c) */
+    return meld_close_free(meld, meld->reading ? RECON_OK : recon_meld_finish(meld));
 }
 
 recon_status recon_meld_is_compressed(recon_meld* meld, bool* compressed) {
@@ -303,6 +317,10 @@ static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, con
     size_t i, got, size, offset = 0;
     recon_status status;
     msgpack_unpack_return ret;
+    /* A meld being written is not read back */
+    if (!meld->reading) {
+        return RECON_WRONG_MODE;
+    }
     if (!ref->present) {
         return RECON_MISSING_DATA;
     }
@@ -456,6 +474,7 @@ recon_status recon_meld_table_variable_meta(recon_meld_table* table, const char*
     if (status != RECON_OK) {
         return status;
     }
+    variable->meta->meld = table->meld;
     recon_meta_set_map(variable->meta, recon_map_find(&(table->vmeta), name));
     *meta = variable->meta;
     return RECON_OK;
