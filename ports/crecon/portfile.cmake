@@ -4,7 +4,8 @@
 # vcpkg port for crecon, used as an overlay (vcpkg install crecon --overlay-ports=ports) until it
 # is submitted to microsoft/vcpkg. A release is fetched from GitHub by its tag; with
 # CRECON_SOURCE_DIR set (and VCPKG_KEEP_ENV_VARS=CRECON_SOURCE_DIR) a checkout is built instead,
-# which is how CI tests the port. After tagging, set SHA512 to the release tarball's hash.
+# which is how CI tests the port. SHA512 is the hash of GitHub's archive of the tag; set it
+# again with each version bump.
 if(DEFINED ENV{CRECON_SOURCE_DIR})
     set(SOURCE_PATH "$ENV{CRECON_SOURCE_DIR}")
 else()
@@ -12,7 +13,7 @@ else()
         OUT_SOURCE_PATH SOURCE_PATH
         REPO reconformat/crecon
         REF "v${VERSION}"
-        SHA512 0
+        SHA512 71a5b04021d4c522b778c6c33d85fcedebeff8640efe4ca49ef282ba58526fb98decb1893a000781ccdca0c24ec81294d1513211cefd00ac17579444a0ec7c5a
         HEAD_REF master
     )
 endif()

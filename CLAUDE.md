@@ -79,8 +79,8 @@ On Windows give `check.py` a Windows path to `recon-dump.exe` (`cygpath -w`).
   and windows-x64 (MSVC) x static/shared, a check that each archive has `share/doc/crecon/`
   `LICENSE`, `LICENSE.msgpack-c`, `NOTICE.msgpack-c`, `LICENSE.bzip2`, then a draft GitHub release
   with SHA256SUMS. Pull requests touching packaging build the archives only. `ports/crecon` is a
-  vcpkg overlay port (`version` must equal `project(VERSION)`, checked in CI; `SHA512 0` until a
-  tag exists); CI's `vcpkg` job installs it from the checkout (`CRECON_SOURCE_DIR`) and builds
+  vcpkg overlay port (`version` must equal `project(VERSION)`, checked in CI; `SHA512` is the hash of GitHub's archive of the
+  `v` tag, set again for each version); CI's `vcpkg` job installs it from the checkout (`CRECON_SOURCE_DIR`) and builds
   `tests/consumer` with vcpkg's toolchain.
 - Licence headers: files derived from the 2014-2015 code (`crecon.h`, `crecon_impl.h`,
   `crecon_wall.c`, `crecon_transform.c`, `crecon_util.c`, and C4's rewrites `crecon_meta.c`,
