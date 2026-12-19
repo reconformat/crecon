@@ -15,12 +15,14 @@ CMake (3.20+, presets need 3.25):
 ```
 cmake --preset gcc            # or clang, mingw (Windows), msvc (Windows: Ninja + cl, from a Developer Command Prompt), sanitize (clang ASan+UBSan)
 cmake --build --preset gcc
-ctest --preset gcc            # wallwritetest + install-consumer
+ctest --preset gcc            # the tests below + install-consumer
 ```
 
 - `CMakeLists.txt` builds one library target `crecon` (alias `crecon::crecon`), static unless
-  `BUILD_SHARED_LIBS=ON`. There are no export annotations, so `CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS`
-  makes the DLL (and a fetched msgpack-c's). Installs a CMake package (`find_package(crecon)`,
+  `BUILD_SHARED_LIBS=ON`. Public functions are marked `CRECON_API` (from the generated
+  `crecon_export.h`, `cmake/crecon_export.h.in`, installed beside `crecon.h`); everything else is
+  hidden (`C_VISIBILITY_PRESET hidden`, no export-all on crecon), so a shared crecon exports exactly
+  the public API. A fetched msgpack-c's DLL still uses `CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS`. Installs a CMake package (`find_package(crecon)`,
   `cmake/creconConfig.cmake.in`, which finds msgpack-c) and a relocatable `crecon.pc`
   (`Requires: msgpack-c`).
 - msgpack-c (the C library, 6.x or 7.x, CMake package and target `msgpack-c`) is a public
@@ -28,14 +30,16 @@ ctest --preset gcc            # wallwritetest + install-consumer
   An installed copy is used if found (`CMAKE_PREFIX_PATH`), else 7.0.2 is downloaded and built
   (FetchContent, `CRECON_FETCH_MSGPACK=ON`, hash pinned) and installed alongside crecon. Executables
   and DLLs go to `build/<preset>/bin` so tests find both DLLs.
-- Tests in `tests/`: `wallwritetest.c` (white-box, includes `crecon_impl.h`; writes `test.wll`,
-  reads it back, exits non-zero on any `%TEST_FAILED%`), `str8test.c` (names of 32-255 bytes are
-  written and read as msgpack str 8), `metatest.c` (metadata of every owner and type round trip),
-  `transformtest.c` (white-box: grammar, `x*s + o`, booleans, integers, writing, a decimal-comma
-  locale when one exists), `fixturetest.c` (recon-spec's wall fixtures, copied byte for byte into
-  `tests/fixtures/` from recon-spec a37d51b, checked against values from their expected.json),
-  and `install-consumer` (`tests/consumer/run.cmake`: installs into the build tree, then builds
-  and runs `tests/consumer/main.c` with `find_package`).
+- Tests in `tests/`, all through the public API only (internal symbols are hidden in a shared
+  build), sharing `test.h` (`CHECK`, `CHECK_STATUS`): `apitest.c` (every value type round trip,
+  interleaved entries, field replacement, the error codes, walls in memory through `recon_io`,
+  a 20000-row wall flushed as it is written), `str8test.c` (names of 32-255 bytes are msgpack
+  str 8), `metatest.c` (metadata of every owner and type), `transformtest.c` (grammar,
+  `x*s + o`, booleans, integers through aliases, a decimal-comma locale when one exists),
+  `fixturetest.c` (recon-spec's wall fixtures, copied byte for byte into `tests/fixtures/` from
+  recon-spec a37d51b), and `install-consumer` (`tests/consumer/run.cmake`: installs into the build
+  tree, then builds and runs `tests/consumer/main.c` with `find_package(crecon 2)`).
+- MinGW's default printf has no `%zu`: the tests define `__USE_MINGW_ANSI_STDIO`.
 - Newer gcc (14+) and clang make implicit function declarations and int-to-pointer assignments
   errors: every internal function needs a prototype in `crecon_impl.h`.
 - CI (`.github/workflows/ci.yml`): Linux gcc/clang × static/shared (plus a pkg-config build),
@@ -46,39 +50,43 @@ ctest --preset gcc            # wallwritetest + install-consumer
 
 ## Architecture
 
-- Public API: `crecon/crecon.h`. Opaque `void*` handles (`recon_wall`, `recon_wall_table`,
-  `recon_wall_object`, ...); every function returns a `recon_status` (`RECON_OK` = 0, negative codes).
-- `crecon_impl.h` - internal structs (`wall_file`, `wall_table`, `wall_object`, row buffer).
-- `crecon_wall.c` - open/create/finalize/flush/close, header pack and parse.
-  `recon_wall_create` takes the number of tables and objects up front;
-  `recon_wall_add_table` takes the number of signals and aliases up front.
-- `crecon_wall_table.c`, `crecon_wall_table_row.c` - signal/alias definition, row writing
-  (`start_row` / `row_add_*` / `end_row`), reading columns back by scanning entries.
-- `crecon_wall_object.c` - object field entries and nested msgpack objects ("mobj" helpers).
-- `crecon_transform.c` - transform strings and their application.
-- `crecon_util.c` - big-endian lengths, `recon_util_key_is` (exact key match: the key must be a
-  msgpack str), `recon_util_sbuffer_overwrite` (patches an entry's length prefix in place).
+- Public API: `crecon/crecon.h` (2.0). Typed opaque handles (`recon_wall*`, `recon_wall_table*`,
+  `recon_wall_object*`, `recon_meta*`, `recon_packed*`); every function returns a `recon_status`
+  (`RECON_OK` = 0, negative codes, `recon_status_string`). Nothing is declared up front: tables,
+  signals, aliases and objects are growable arrays (`recon_grow`). Handles stay valid until close.
+- `crecon_impl.h` - the structs (`struct recon_wall`, `recon_wall_table`, `recon_wall_object`,
+  `recon_meta`) and every internal prototype (gcc 14+ and clang make implicit declarations errors).
+- `crecon_wall.c` - open/create/finalize/flush/close, the header (written by `pack_header`, read by
+  `read_header`: absent, nil and `{}` alike, unknown keys ignored, every value type-checked), and
+  entries. Writing: entries go to `wall->buffer`, each with a length placeholder patched at its end
+  (`recon_wall_begin_entry`/`_end_entry`); complete entries are written at 64 KiB, on flush and
+  on close, never a partial row. Reading: `recon_wall_load` reads every entry once, on first need;
+  an incomplete length or entry ends the file (`truncated`), so does an entry that is not exactly
+  one usable value (`corrupt`, CLARIFICATIONS 9); each row's msgpack array is filed with its
+  table (`table->rows`) and each field entry with its object, so a column read is one pass.
+- `crecon_io.c` - `recon_io` (read_at/write_at/close callbacks at absolute offsets) over `FILE*`,
+  64-bit offsets (`_fseeki64`/`fseeko`), binary mode. `recon_io_read_alloc` grows its buffer as
+  data arrives so a corrupt length cannot allocate gigabytes.
+- `crecon_table.c` - signals/aliases (one namespace; an alias's base must be a signal), rows
+  (`begin_row`/`write_*`/`end_row`, `cancel_row`, `write_row_*`), column reads into the caller's
+  array (`RECON_BUFFER_TOO_SMALL` gives the size needed), conversions, `column_type`.
+- `crecon_object.c` - field entries (pending fields packed in the object until `end_fields`),
+  reading applies entries in file order, a later value replacing an earlier one.
+- `crecon_meta.c` - one `recon_meta` per wall, table, object, and (made on first use) variable.
+  Writing: packed key/value pairs, refused with `RECON_ALREADY_FINALIZED` once the header is
+  written (the first row or field entry does that). Reading: the header's map. Getters only read,
+  setters only write (`RECON_WRONG_MODE` otherwise).
+- `crecon_transform.c` - transform strings: own grammar check, numbers parsed and written with
+  the locale's decimal point swapped for `.`, `x*s + o`, booleans unchanged by aff; an invalid
+  transform makes only that alias unreadable (`RECON_INVALID_TRANSFORM`).
+- `crecon_util.c` - status and version strings, `recon_packed` (build any msgpack value with
+  msgpack-c's packer), exact key matching (`recon_key_is`), big-endian lengths.
 - msgpack-c usage: strings are `msgpack_pack_str`/`_body` and `via.str`; doubles are read from
   `MSGPACK_OBJECT_FLOAT64` and `FLOAT32` (`via.f64`); `msgpack_unpack_next` returns
   `MSGPACK_UNPACK_SUCCESS` (2) on success and a negative value on error, so compare, don't test truth.
-  The vendored msgpack-c 0.5.6 was removed in C2 (it wrote strings as raw and could not read str 8).
-- Reading: `recon_wall_open` reads the header (`read_header`: absent, nil and `{}` alike, unknown
-  keys ignored, every value type-checked before use) and keeps it, since metadata and names point
-  into it. Entries are read lazily on the first row/field access (`recon_wall_visit_rows`): an
-  incomplete length or entry ends the file (`truncated`), and so does an entry that does not
-  decode to exactly one value or whose rows have the wrong length (`corrupt`); no partial row is
-  kept (CLARIFICATIONS 9). After that check the getters trust the entries.
-- `crecon_wall_meta.c` - metadata. Writing: a `recon_meta_builder` (packed key/value pairs) per
-  owner, made on first use; `recon_wall_finalize` appends it as a map. Reading: the header's maps,
-  looked up with `recon_meta_find*`. Everything definitional (tables, signals, aliases, objects,
-  metadata) is refused with `RECON_ALREADY_FINALIZED` once the header is written; the first row
-  or field entry finalizes.
-- Transforms are parsed once per read (`recon_transform_parse`, own grammar check, numbers
-  converted and written with the locale's decimal point swapped for `.`); an invalid transform
-  makes that alias unreadable (`RECON_INVALID_TRANSFORM`), the rest of the file still reads.
-- Ownership: a wall frees everything it made at close (`wall_free`), also when open fails part way.
-  An mobj passed to `add_field_object`/`add_meta_object` is copied; the caller frees it. Transform
-  strings from `recon_transform_create_*` are the caller's.
+- Ownership: the wall frees everything at close, also when open fails part way, and calls the
+  io's close. Values given to `write_value`/`set_value` are copied. Strings, metadata and values
+  read from a wall point into it and last until close.
 
 ## History
 
@@ -89,7 +97,9 @@ fields read from a file could not be accessed, integer and double fields were wr
 affine was `(x + o)*s`, `""` transforms were written, the header reader rejected unknown keys and
 read an absent `als` uninitialised, tables could not have zero signals, `recon_wall_open` used
 `"ab+"` (creating missing files), rows written before finalize were counted as header, and most
-reads, ownership and leaks were unchecked. Left for C4 (API 2.0): typed handles, growable tables
-instead of up-front counts, int64/float/bool writers and readers, a status-string function.
+reads, ownership and leaks were unchecked. C4 made the API 2.0 (breaking, decision D5): typed
+handles, no up-front counts, int64/uint64/float/bool/nil/any-value writers and readers, column
+reads into the caller's array, `recon_io` callbacks, status strings, exported symbols marked, and
+rows indexed once instead of rescanning every entry per read.
 
 The work plan for modernising all implementations is in `../PLAN.md`.
