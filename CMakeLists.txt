@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(crecon
-  VERSION 2.1.0
+  VERSION 2.2.0
   DESCRIPTION "C implementation of the recon wall and meld simulation-results formats"
   HOMEPAGE_URL "https://github.com/reconformat/crecon"
   LANGUAGES C)
@@ -17,6 +17,7 @@ option(BUILD_SHARED_LIBS "Build crecon as a shared library" OFF)
 option(CRECON_BUILD_TESTS "Build the crecon tests" ${PROJECT_IS_TOP_LEVEL})
 option(CRECON_BUILD_TOOLS "Build recon-dump, recon-wall2meld and recon-write" ${PROJECT_IS_TOP_LEVEL})
 option(CRECON_FETCH_MSGPACK "Download and build msgpack-c if no installed copy is found" ON)
+option(CRECON_FETCH_ZLIB "Download zlib's sources if no installed zlib is found" ON)
 option(CRECON_BZIP2 "Read and write compressed melds (bzip2): an installed libbz2, else bzip2's sources built into crecon" ON)
 option(CRECON_FETCH_BZIP2 "Download bzip2's sources if no installed libbz2 is found" ON)
 option(CRECON_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (gcc/clang)" OFF)
@@ -63,6 +64,7 @@ endif()
 
 set(CRECON_SOURCES
   crecon/crecon_bzip2.c
+  crecon/crecon_codec.c
   crecon/crecon_column.c
   crecon/crecon_io.c
   crecon/crecon_meld.c
@@ -117,19 +119,60 @@ if(UNIX)
   set(CRECON_PC_LIBS_EXTRA " -lm")
 endif()
 
+# zlib (required), for gzip melds (CLARIFICATIONS 7.6): an installed zlib if there is one (a
+# static crecon's consumers then link it too), else zlib 1.3.1's library sources compiled into
+# crecon with Z_PREFIX (its symbols renamed z_*, so they cannot clash with another zlib), hidden
+# like the rest
+set(CRECON_ZLIB_VERSION 1.3.1)
+set(CRECON_ZLIB_INSTALLED OFF)
+set(CRECON_PC_LIBS_ZLIB "")
+set(CRECON_PC_PRIVATE "")
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+  target_link_libraries(crecon PRIVATE ZLIB::ZLIB)
+  set(CRECON_ZLIB_SOURCE "installed")
+  if(BUILD_SHARED_LIBS)
+    string(APPEND CRECON_PC_PRIVATE " -lz")
+  else()
+    # A static crecon's consumers link zlib themselves
+    set(CRECON_ZLIB_INSTALLED ON)
+    set(CRECON_PC_LIBS_ZLIB " -lz")
+  endif()
+elseif(CRECON_FETCH_ZLIB)
+  FetchContent_Declare(zlib
+    URL https://github.com/madler/zlib/releases/download/v${CRECON_ZLIB_VERSION}/zlib-${CRECON_ZLIB_VERSION}.tar.gz
+    URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+    DOWNLOAD_EXTRACT_TIMESTAMP ON
+    # Only downloaded and unpacked: zlib's own CMakeLists.txt (a shared library, examples,
+    # install rules) is not used
+    SOURCE_SUBDIR crecon-no-cmake)
+  FetchContent_MakeAvailable(zlib)
+  set(CRECON_ZLIB_FILES adler32.c compress.c crc32.c deflate.c inffast.c inflate.c inftrees.c trees.c uncompr.c zutil.c)
+  list(TRANSFORM CRECON_ZLIB_FILES PREPEND ${zlib_SOURCE_DIR}/)
+  target_sources(crecon PRIVATE ${CRECON_ZLIB_FILES})
+  # Not crecon's code: no warnings from it
+  set_source_files_properties(${CRECON_ZLIB_FILES} PROPERTIES COMPILE_OPTIONS "$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>")
+  target_include_directories(crecon PRIVATE ${zlib_SOURCE_DIR})
+  target_compile_definitions(crecon PRIVATE Z_PREFIX)
+  set(CRECON_ZLIB_SOURCE "bundled")
+  install(FILES ${zlib_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/crecon RENAME LICENSE.zlib)
+else()
+  message(FATAL_ERROR "crecon needs zlib (https://zlib.net): install it, point CMAKE_PREFIX_PATH at it, or set CRECON_FETCH_ZLIB=ON")
+endif()
+message(STATUS "crecon: zlib ${CRECON_ZLIB_SOURCE}")
+
 # bzip2, for compressed melds: an installed libbz2 if there is one (a static crecon's consumers
 # then link it too), else bzip2 1.0.8's library sources compiled into crecon, hidden like the rest
 set(CRECON_BZIP2_SOURCE "none")
 set(CRECON_BZIP2_INSTALLED OFF)
 set(CRECON_PC_LIBS_BZIP2 "")
-set(CRECON_PC_LIBS_PRIVATE "")
 if(CRECON_BZIP2)
   find_package(BZip2 QUIET)
   if(BZIP2_FOUND)
     target_link_libraries(crecon PRIVATE BZip2::BZip2)
     set(CRECON_BZIP2_SOURCE "installed")
     if(BUILD_SHARED_LIBS)
-      set(CRECON_PC_LIBS_PRIVATE "Libs.private: -lbz2")
+      string(APPEND CRECON_PC_PRIVATE " -lbz2")
     else()
       # A static crecon's consumers link libbz2 themselves
       set(CRECON_BZIP2_INSTALLED ON)
@@ -203,6 +246,13 @@ install(FILES
   ${CMAKE_CURRENT_BINARY_DIR}/creconConfig.cmake
   ${CMAKE_CURRENT_BINARY_DIR}/creconConfigVersion.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crecon)
+
+# Libraries a shared crecon links privately (pkg-config --static)
+if(CRECON_PC_PRIVATE STREQUAL "")
+  set(CRECON_PC_LIBS_PRIVATE "")
+else()
+  set(CRECON_PC_LIBS_PRIVATE "Libs.private:${CRECON_PC_PRIVATE}")
+endif()
 
 # crecon.pc finds its prefix from its own location (${pcfiledir}), so an installed tree can move;
 # include and lib directories may be absolute or relative to the prefix

@@ -5,6 +5,10 @@
 
 include(CMakeFindDependencyMacro)
 find_dependency(msgpack-c CONFIG)
+# A static crecon linked to an installed zlib
+if(@CRECON_ZLIB_INSTALLED@)
+  find_dependency(ZLIB)
+endif()
 # A static crecon linked to an installed libbz2
 if(@CRECON_BZIP2_INSTALLED@)
   find_dependency(BZip2)

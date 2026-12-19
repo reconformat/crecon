@@ -28,7 +28,7 @@ const char* recon_status_string(recon_status status) {
         case RECON_BUFFER_TOO_SMALL: return "buffer too small";
         case RECON_WRONG_MODE: return "not possible on a wall opened in this mode";
         case RECON_MISSING_DATA: return "the file holds no data for this (an incomplete meld)";
-        case RECON_UNSUPPORTED: return "compressed data, and crecon was built without bzip2";
+        case RECON_UNSUPPORTED: return "data stored in a way crecon cannot decode (an unknown codec or filter, or bzip2 without bzip2)";
     }
     return "unknown status";
 }
@@ -75,6 +75,18 @@ bool recon_supports_compression(void) {
 #else
     return false;
 #endif
+}
+
+bool recon_supports_codec(recon_codec codec) {
+    switch (codec) {
+        case RECON_CODEC_NONE:
+        case RECON_CODEC_GZIP:
+            return true;
+        case RECON_CODEC_BZIP2:
+            return recon_supports_compression();
+        default:
+            return false;
+    }
 }
 
 int recon_grow(void** array, size_t* alloc, size_t n, size_t size) {

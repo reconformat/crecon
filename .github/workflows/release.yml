@@ -60,8 +60,11 @@ jobs:
         run: |
           # cmake -E tar lists .zip and .tar.gz alike (Windows' Git Bash has no unzip)
           cmake -E tar tf dist/$NAME.* | tee contents.txt
-          # Every archive carries crecon's licence and msgpack-c's, and bzip2's (compiled in)
-          for f in LICENSE LICENSE.msgpack-c NOTICE.msgpack-c LICENSE.bzip2; do
+          # Every archive carries crecon's licence and msgpack-c's, and bzip2's (compiled in); the
+          # Windows ones zlib's too (compiled in: Linux runners have zlib, used as installed)
+          licences="LICENSE LICENSE.msgpack-c NOTICE.msgpack-c LICENSE.bzip2"
+          if [ "${{ runner.os }}" = Windows ]; then licences="$licences LICENSE.zlib"; fi
+          for f in $licences; do
             grep -q "share/doc/crecon/$f$" contents.txt || { echo "::error::$f missing from $NAME"; exit 1; }
           done
       - uses: actions/upload-artifact@v7

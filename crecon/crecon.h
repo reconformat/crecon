@@ -85,7 +85,7 @@
 #include "crecon_export.h"
 
 #define CRECON_VERSION_MAJOR 2
-#define CRECON_VERSION_MINOR 1
+#define CRECON_VERSION_MINOR 2
 #define CRECON_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -126,7 +126,8 @@ extern "C" {
         /* A meld variable or object whose data the file does not hold: its offset is not a number,
          * as an interrupted writer leaves it (CLARIFICATIONS 6.4) */
         RECON_MISSING_DATA = -24,
-        /* Compressed meld data, and crecon built without bzip2 (CLARIFICATIONS 7.4) */
+        /* Meld data crecon cannot decode (CLARIFICATIONS 7.4): a codec it does not know (7.5) or
+         * was built without (bzip2), or a filter it does not know (7.7) */
         RECON_UNSUPPORTED = -25
     } recon_status;
 
@@ -134,8 +135,19 @@ extern "C" {
     CRECON_API const char* recon_status_string(recon_status status);
     /* The library's version, such as "2.1.0" */
     CRECON_API const char* recon_version_string(void);
-    /* Whether compressed (bzip2) meld data can be read */
+    /* Whether compressed (bzip2) meld data can be read and written (crecon built with bzip2) */
     CRECON_API bool recon_supports_compression(void);
+
+    /* How a meld's data blocks are stored: its header's comp (CLARIFICATIONS 7.1) */
+    typedef enum {
+        RECON_CODEC_NONE = 0,   /* comp absent, false or nil: uncompressed */
+        RECON_CODEC_GZIP = 1,   /* comp "gzip": each block a gzip member (zlib, always available) */
+        RECON_CODEC_BZIP2 = 2,  /* comp true: each block a bzip2 stream (if crecon has bzip2) */
+        RECON_CODEC_UNKNOWN = 3 /* any other comp (reading only): the data is RECON_UNSUPPORTED (7.5) */
+    } recon_codec;
+    /* Whether crecon can read and write a codec: NONE and GZIP always, BZIP2 when built with
+     * bzip2, UNKNOWN never (2.2) */
+    CRECON_API bool recon_supports_codec(recon_codec codec);
 
     typedef struct recon_wall recon_wall;
     typedef struct recon_wall_table recon_wall_table;
@@ -307,9 +319,15 @@ extern "C" {
      *
      * Columns are read as for walls (the conversions above recon_wall_table_read_double), with
      * two more outcomes: RECON_MISSING_DATA for a variable an interrupted writer left without
-     * data, and RECON_UNSUPPORTED for compressed data when crecon has no bzip2. A block outside
-     * the file, or one that is not an array (a map for an object), is
-     * RECON_DESERIALIZATION_ERROR, and so is a column whose length differs from the table's.
+     * data, and RECON_UNSUPPORTED for data crecon cannot decode: a codec it does not know (a comp
+     * other than absent, false, nil, true or "gzip"; CLARIFICATIONS 7.5), bzip2 when crecon has
+     * no bzip2, or a variable whose filter ("f" in toff) is not "shuffle" (7.7). Such a meld
+     * still opens: its names and metadata can be read. A block outside the file, one that is not
+     * an array (a map for an object), one that does not decompress completely, one that is
+     * shuffled but not a column of floats of one width, a "shuffle" filter in a meld whose comp
+     * is not a string, and a column whose length differs from the table's are all
+     * RECON_DESERIALIZATION_ERROR. Decompressed data is limited to what the codec can produce
+     * from the block (about 1032 times its size for gzip).
      */
     CRECON_API recon_status recon_meld_open(const char* path, recon_meld** meld);
     /* Opens a meld through callbacks (read_at). The io is copied; its close is called by
@@ -317,8 +335,10 @@ extern "C" {
     CRECON_API recon_status recon_meld_open_io(const recon_io* io, recon_meld** meld);
     /* Closes and frees the meld; NULL is allowed */
     CRECON_API recon_status recon_meld_close(recon_meld* meld);
-    /* Whether the meld's data blocks are compressed (bzip2) */
+    /* Whether the meld's data blocks are compressed: any codec but RECON_CODEC_NONE */
     CRECON_API recon_status recon_meld_is_compressed(recon_meld* meld, bool* compressed);
+    /* The meld's codec (2.2); RECON_CODEC_UNKNOWN when comp names one crecon does not know */
+    CRECON_API recon_status recon_meld_codec(recon_meld* meld, recon_codec* codec);
     CRECON_API recon_status recon_meld_meta(recon_meld* meld, recon_meta** meta);
 
     CRECON_API recon_status recon_meld_n_tables(recon_meld* meld, size_t* n);
@@ -331,7 +351,8 @@ extern "C" {
     /* A variable's name and transform (NULL when none) */
     CRECON_API recon_status recon_meld_table_variable(recon_meld_table* table, size_t index, const char** name, const char** transform);
     CRECON_API recon_status recon_meld_table_variable_meta(recon_meld_table* table, const char* variable, recon_meta** meta);
-    /* The number of rows: the length of the first variable with data (0 when none has) */
+    /* The number of rows: the length of the first variable with data and no unknown filter (0
+     * when none has) */
     CRECON_API recon_status recon_meld_table_n_rows(recon_meld_table* table, size_t* n);
     CRECON_API recon_status recon_meld_table_read_double(recon_meld_table* table, const char* variable, double* values, size_t capacity, size_t* n);
     CRECON_API recon_status recon_meld_table_read_float(recon_meld_table* table, const char* variable, float* values, size_t capacity, size_t* n);
@@ -364,7 +385,9 @@ extern "C" {
      * before close reads as if nothing had been written, its header and metadata intact.
      */
     typedef struct {
-        /* Every data block compressed with bzip2 (RECON_UNSUPPORTED if crecon has no bzip2) */
+        /* Every data block compressed with the default codec: gzip, float columns shuffled, as
+         * recon_meld_write_options_init gives (2.2; in 2.1 this was bzip2, now
+         * recon_meld_write_options' codec RECON_CODEC_BZIP2) */
         bool compress;
         /* Doubles stored as float 32 (columns and objects; the header's metadata is not) */
         bool single;
@@ -375,6 +398,31 @@ extern "C" {
     /* Creates a meld written through callbacks (write_at). The io is copied; its close is called
      * by recon_meld_close. */
     CRECON_API recon_status recon_meld_create_io(const recon_io* io, const recon_meld_options* options, recon_meld** meld);
+
+    /* Options with a choice of codec (2.2). A separate struct, so that programs built against
+     * 2.1's recon_meld_options keep working with a newer shared crecon. Zero-initialised it means
+     * uncompressed, float 64, no shuffling; recon_meld_write_options_init sets the defaults. */
+    typedef struct {
+        /* RECON_CODEC_NONE, _GZIP (what writers should use, 7.6) or _BZIP2 (for readers that
+         * predate gzip; RECON_UNSUPPORTED if crecon has no bzip2); _UNKNOWN is
+         * RECON_INVALID_ARGUMENT */
+        recon_codec codec;
+        /* With gzip: each column that is all float 64 or all float 32 (of at least one value)
+         * stored with the shuffle filter (7.7), its bytes split into planes, which usually
+         * compresses doubles better. Ignored with any other codec (filters need a codec named
+         * by a string; bzip2 is never shuffled). Aliases follow their signal; objects are never
+         * shuffled. */
+        bool shuffle;
+        /* Doubles stored as float 32 (columns and objects; the header's metadata is not) */
+        bool single;
+    } recon_meld_write_options;
+
+    /* The defaults: gzip, shuffled, float 64 */
+    CRECON_API void recon_meld_write_options_init(recon_meld_write_options* options);
+    /* recon_meld_create and _create_io with the new options; options may be NULL
+     * (uncompressed, float 64) */
+    CRECON_API recon_status recon_meld_create_ex(const char* path, const recon_meld_write_options* options, recon_meld** meld);
+    CRECON_API recon_status recon_meld_create_io_ex(const recon_io* io, const recon_meld_write_options* options, recon_meld** meld);
     /* Writes the header; after it nothing more can be declared */
     CRECON_API recon_status recon_meld_finalize(recon_meld* meld);
 
@@ -418,6 +466,7 @@ extern "C" {
      */
     CRECON_API recon_status recon_wall_to_meld(recon_wall* wall, recon_meld* meld, size_t* skipped);
     CRECON_API recon_status recon_wall2meld(const char* wall_path, const char* meld_path, const recon_meld_options* options, size_t* skipped);
+    CRECON_API recon_status recon_wall2meld_ex(const char* wall_path, const char* meld_path, const recon_meld_write_options* options, size_t* skipped);
 
     /* METADATA
      *

@@ -2,8 +2,12 @@
  * The meld reader on melds built here in memory: what the recon-spec fixtures do not cover.
  * Aliases sharing a block, missing data (CLARIFICATIONS 6.4), blocks outside the file (1.3),
  * columns of different lengths (5.3.4), blocks of the wrong type, invalid transforms (8.3),
- * buffers too small, read-only metadata, and opening failures. With the fixtures directory as
- * argument, also compressed melds with and without bzip2 (7.4).
+ * buffers too small, read-only metadata, and opening failures. Codecs and filters (7.5-7.7):
+ * comp values crecon does not know, gzip blocks (built here as stored deflate blocks, so the
+ * test needs no zlib) damaged in every way, the shuffle filter on float 64 and float 32 columns
+ * of 0, 1, 20 and 70000 values, malformed shuffled blocks, unknown filters, and filters without
+ * a string comp. With the fixtures directory as argument, also compressed melds with and
+ * without bzip2 (7.4).
  *
  * Copyright (c) 2026 CAE Tech Limited
  * SPDX-License-Identifier: MIT
@@ -524,6 +528,460 @@ static void compressed(const char* dir) {
     }
 }
 
+/* CODECS AND FILTERS (7.5-7.7) */
+
+static uint32_t crc32_of(const unsigned char* p, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    size_t i;
+    int k;
+    for (i = 0; i < n; i++) {
+        c ^= p[i];
+        for (k = 0; k < 8; k++) {
+            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+        }
+    }
+    return c ^ 0xFFFFFFFFu;
+}
+
+static void put_le32(msgpack_sbuffer* sb, uint32_t v) {
+    unsigned char b[4];
+    b[0] = (unsigned char) v;
+    b[1] = (unsigned char) (v >> 8);
+    b[2] = (unsigned char) (v >> 16);
+    b[3] = (unsigned char) (v >> 24);
+    msgpack_sbuffer_write(sb, (const char*) b, 4);
+}
+
+/* Replaces block i with a gzip member of it: stored deflate blocks of at most 65535 bytes */
+static void gzip_block(blocks* b, int i) {
+    static const unsigned char head[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255};
+    msgpack_sbuffer out;
+    const unsigned char* data = (const unsigned char*) b->blocks[i].data;
+    size_t size = b->blocks[i].size, at = 0, n;
+    unsigned char h[5];
+    msgpack_sbuffer_init(&out);
+    msgpack_sbuffer_write(&out, (const char*) head, 10);
+    do {
+        n = size - at < 65535 ? size - at : 65535;
+        h[0] = at + n == size ? 1 : 0;
+        h[1] = (unsigned char) n;
+        h[2] = (unsigned char) (n >> 8);
+        h[3] = (unsigned char) ~n;
+        h[4] = (unsigned char) (~n >> 8);
+        msgpack_sbuffer_write(&out, (const char*) h, 5);
+        if (n > 0) {
+            msgpack_sbuffer_write(&out, (const char*) data + at, n);
+        }
+        at += n;
+    } while (at < size);
+    put_le32(&out, crc32_of(data, size));
+    put_le32(&out, (uint32_t) size);
+    msgpack_sbuffer_destroy(&(b->blocks[i]));
+    b->blocks[i] = out;
+}
+
+/* Block i's column in byte planes (7.7): after its array header, n records of one width */
+static void shuffle_block(blocks* b, int i, size_t n, size_t record) {
+    unsigned char* p = (unsigned char*) b->blocks[i].data;
+    size_t head = b->blocks[i].size - n * record, k, r;
+    unsigned char* copy = (unsigned char*) malloc(n * record + 1);
+    memcpy(copy, p + head, n * record);
+    for (k = 0; k < n; k++) {
+        for (r = 0; r < record; r++) {
+            p[head + r * n + k] = copy[k * record + r];
+        }
+    }
+    free(copy);
+}
+
+/* What the header holds: comp packed by comp_fn; variables x (block 0, filter fx, plus an alias
+ * negx of it), y (block 1, filter fy), z (block 0, no filter); object o (block 2) */
+static void (*comp_fn)(msgpack_packer* pk);
+static const char* fx;
+static int fy_kind; /* 0: none, 1: "shuffle", 2: a number, 3: nil */
+
+static void filtered_var(msgpack_packer* pk, const blocks* b, const char* name, int block, const char* transform, int kind,
+        const char* filter) {
+    str(pk, name);
+    msgpack_pack_map(pk, 2 + (transform != NULL) + (kind != 0));
+    ref(pk, b, block);
+    if (transform != NULL) {
+        str(pk, "t");
+        str(pk, transform);
+    }
+    if (kind == 1) {
+        str(pk, "f");
+        str(pk, filter);
+    } else if (kind == 2) {
+        str(pk, "f");
+        msgpack_pack_int(pk, 7);
+    } else if (kind == 3) {
+        str(pk, "f");
+        msgpack_pack_nil(pk);
+    }
+}
+
+static void codec_header(msgpack_packer* pk, const blocks* b) {
+    msgpack_pack_map(pk, 3);
+    str(pk, "tabs");
+    msgpack_pack_map(pk, 1);
+    str(pk, "T");
+    msgpack_pack_map(pk, 2);
+    str(pk, "vars");
+    msgpack_pack_array(pk, 4);
+    str(pk, "x");
+    str(pk, "negx");
+    str(pk, "y");
+    str(pk, "z");
+    str(pk, "toff");
+    msgpack_pack_map(pk, 4);
+    filtered_var(pk, b, "x", 0, NULL, fx != NULL, fx);
+    filtered_var(pk, b, "negx", 0, "inv", fx != NULL, fx);
+    filtered_var(pk, b, "y", 1, NULL, fy_kind, "shuffle");
+    filtered_var(pk, b, "z", 0, NULL, 0, NULL);
+    str(pk, "objs");
+    msgpack_pack_map(pk, 1);
+    str(pk, "o");
+    msgpack_pack_map(pk, 2);
+    ref(pk, b, 2);
+    str(pk, "comp");
+    comp_fn(pk);
+}
+
+static void comp_gzip(msgpack_packer* pk) { str(pk, "gzip"); }
+static void comp_lzma(msgpack_packer* pk) { str(pk, "lzma"); }
+static void comp_upper(msgpack_packer* pk) { str(pk, "GZIP"); }
+static void comp_empty(msgpack_packer* pk) { str(pk, ""); }
+static void comp_number(msgpack_packer* pk) { msgpack_pack_int(pk, 1); }
+static void comp_map(msgpack_packer* pk) { msgpack_pack_map(pk, 0); }
+static void comp_false(msgpack_packer* pk) { msgpack_pack_false(pk); }
+static void comp_true(msgpack_packer* pk) { msgpack_pack_true(pk); }
+static void comp_nil(msgpack_packer* pk) { msgpack_pack_nil(pk); }
+
+/* Blocks: x a column of n float 64 (i + 0.5) or float 32 values, y n float 64 (i + 1.5), o {} */
+static void codec_blocks(blocks* b, size_t n, bool single) {
+    size_t i;
+    blocks_init(b, 3);
+    msgpack_pack_array(&(b->pk[0]), (uint32_t) n);
+    for (i = 0; i < n; i++) {
+        if (single) {
+            msgpack_pack_float(&(b->pk[0]), (float) i + 0.5f);
+        } else {
+            msgpack_pack_double(&(b->pk[0]), (double) i + 0.5);
+        }
+    }
+    msgpack_pack_array(&(b->pk[1]), (uint32_t) n);
+    for (i = 0; i < n; i++) {
+        msgpack_pack_double(&(b->pk[1]), (double) i + 1.5);
+    }
+    msgpack_pack_map(&(b->pk[2]), 0);
+}
+
+static void gzip_all(blocks* b) {
+    int i;
+    for (i = 0; i < b->n; i++) {
+        gzip_block(b, i);
+    }
+}
+
+/* A meld of the codec blocks: comp, x's filter, y's filter, how the blocks were stored */
+static recon_meld* codec_meld(memory* m, blocks* b, void (*comp)(msgpack_packer*), const char* x_filter, int y_filter) {
+    comp_fn = comp;
+    fx = x_filter;
+    fy_kind = y_filter;
+    build(m, codec_header, b);
+    blocks_destroy(b);
+    return open_memory(m);
+}
+
+/* Every comp crecon does not know: header read, data refused, never read as uncompressed */
+static void unknown_codecs(void) {
+    void (*comps[])(msgpack_packer*) = {comp_lzma, comp_upper, comp_empty, comp_number, comp_map};
+    size_t i, n;
+    blocks b;
+    memory m;
+    recon_meld* meld;
+    recon_meld_table* table;
+    recon_meld_object* object;
+    recon_codec codec = RECON_CODEC_NONE;
+    bool compressed = false;
+    const char* name;
+    double d[4];
+    for (i = 0; i < sizeof comps / sizeof comps[0]; i++) {
+        codec_blocks(&b, 3, false);
+        meld = codec_meld(&m, &b, comps[i], NULL, 0);
+        if (meld == NULL) {
+            free(m.data);
+            continue;
+        }
+        CHECK_OK(recon_meld_codec(meld, &codec));
+        CHECK(codec == RECON_CODEC_UNKNOWN, "comp %zu: codec %d", i, (int) codec);
+        CHECK_OK(recon_meld_is_compressed(meld, &compressed));
+        CHECK(compressed, "comp %zu: not compressed", i);
+        CHECK_OK(recon_meld_find_table(meld, "T", &table));
+        CHECK_OK(recon_meld_table_variable(table, 1, &name, NULL));
+        CHECK(strcmp(name, "negx") == 0, "comp %zu: %s", i, name);
+        CHECK_STATUS(recon_meld_table_read_double(table, "x", d, 4, &n), RECON_UNSUPPORTED);
+        CHECK_STATUS(recon_meld_table_read_double(table, "z", d, 4, &n), RECON_UNSUPPORTED);
+        CHECK_STATUS(recon_meld_table_n_rows(table, &n), RECON_UNSUPPORTED);
+        CHECK_OK(recon_meld_find_object(meld, "o", &object));
+        CHECK_STATUS(recon_meld_object_n_fields(object, &n), RECON_UNSUPPORTED);
+        close_memory(meld, &m);
+    }
+    CHECK(!recon_supports_codec(RECON_CODEC_UNKNOWN) && recon_supports_codec(RECON_CODEC_GZIP)
+            && recon_supports_codec(RECON_CODEC_NONE) && recon_supports_codec(RECON_CODEC_BZIP2) == recon_supports_compression(),
+            "recon_supports_codec");
+    /* false, nil: uncompressed */
+    codec_blocks(&b, 3, false);
+    meld = codec_meld(&m, &b, comp_nil, NULL, 0);
+    if (meld != NULL) {
+        CHECK_OK(recon_meld_codec(meld, &codec));
+        CHECK(codec == RECON_CODEC_NONE, "nil: codec %d", (int) codec);
+        CHECK_OK(recon_meld_find_table(meld, "T", &table));
+        CHECK_OK(recon_meld_table_read_double(table, "z", d, 4, &n));
+        CHECK(n == 3 && d[2] == 2.5, "nil: %zu %g", n, d[2]);
+        close_memory(meld, &m);
+    }
+}
+
+/* x shuffled (float 64 or 32, n values) and y not, gzip: values, the alias, and z (x's block
+ * without the filter) not mistaken for x through the block cache */
+static void shuffled(size_t n, bool single) {
+    blocks b;
+    memory m;
+    recon_meld* meld;
+    recon_meld_table* table;
+    recon_codec codec = RECON_CODEC_NONE;
+    double* d = (double*) malloc((n + 1) * sizeof (double));
+    size_t got = 99, i;
+    int wrong = 0;
+    recon_status s;
+    codec_blocks(&b, n, single);
+    shuffle_block(&b, 0, n, single ? 5 : 9);
+    gzip_all(&b);
+    meld = codec_meld(&m, &b, comp_gzip, "shuffle", 0);
+    if (meld != NULL) {
+        CHECK_OK(recon_meld_codec(meld, &codec));
+        CHECK(codec == RECON_CODEC_GZIP, "codec %d", (int) codec);
+        CHECK_OK(recon_meld_find_table(meld, "T", &table));
+        /* z first: x's block read without the filter, which must not be what x then gets */
+        s = recon_meld_table_read_double(table, "z", d, n + 1, &got);
+        (void) s;
+        CHECK_OK(recon_meld_table_read_double(table, "x", d, n + 1, &got));
+        for (i = 0; i < got; i++) {
+            wrong += d[i] != (double) i + 0.5;
+        }
+        CHECK(got == n && wrong == 0, "shuffled %s x %zu: %zu values, %d wrong", single ? "float 32" : "float 64", n, got, wrong);
+        CHECK_OK(recon_meld_table_read_double(table, "negx", d, n + 1, &got));
+        CHECK(got == n && (n == 0 || d[n - 1] == -((double) (n - 1) + 0.5)), "negx %zu", got);
+        close_memory(meld, &m);
+    } else {
+        free(m.data);
+    }
+    free(d);
+}
+
+/* A shuffled block that is not a column of floats of one width: refused */
+static void bad_shuffle(int kind) {
+    blocks b;
+    memory m;
+    recon_meld* meld;
+    recon_meld_table* table;
+    double d[8];
+    size_t n;
+    unsigned char bytes[32];
+    size_t size = 0;
+    blocks_init(&b, 3);
+    switch (kind) {
+        case 0: /* records of 9 bytes but the markers plane is not all CB */
+            bytes[size++] = 0x92;
+            memset(bytes + size, 0, 18);
+            bytes[size] = 0xcb;
+            bytes[size + 1] = 0xca;
+            size += 18;
+            break;
+        case 1: /* not a multiple of the length */
+            bytes[size++] = 0x92;
+            bytes[size++] = 0xcb;
+            bytes[size++] = 0xcb;
+            memset(bytes + size, 0, 15);
+            size += 15;
+            break;
+        case 2: /* records of 7 bytes */
+            bytes[size++] = 0x92;
+            bytes[size++] = 0xcb;
+            bytes[size++] = 0xcb;
+            memset(bytes + size, 0, 12);
+            size += 12;
+            break;
+        case 3: /* no values, then a byte */
+            bytes[size++] = 0x90;
+            bytes[size++] = 0;
+            break;
+        case 4: /* not an array */
+            bytes[size++] = 0xcb;
+            memset(bytes + size, 0, 8);
+            size += 8;
+            break;
+        case 5: /* array 32 with no length bytes */
+            bytes[size++] = 0xdd;
+            bytes[size++] = 0;
+            break;
+        default: /* integers of 5 bytes (uint 32) */
+            bytes[size++] = 0x91;
+            bytes[size++] = 0xce;
+            memset(bytes + size, 1, 4);
+            size += 4;
+            break;
+    }
+    msgpack_sbuffer_write(&(b.blocks[0]), (const char*) bytes, size);
+    msgpack_pack_array(&(b.pk[1]), 0);
+    msgpack_pack_map(&(b.pk[2]), 0);
+    gzip_all(&b);
+    meld = codec_meld(&m, &b, comp_gzip, "shuffle", 0);
+    if (meld != NULL) {
+        CHECK_OK(recon_meld_find_table(meld, "T", &table));
+        CHECK_STATUS(recon_meld_table_read_double(table, "x", d, 8, &n), RECON_DESERIALIZATION_ERROR);
+        close_memory(meld, &m);
+    } else {
+        free(m.data);
+    }
+}
+
+/* Filters crecon does not know make only that variable unreadable; nil is no filter; a filter
+ * without a string comp is an error */
+static void filters(void) {
+    blocks b;
+    memory m;
+    recon_meld* meld;
+    recon_meld_table* table;
+    recon_meld_object* object;
+    double d[4];
+    size_t n;
+    int kind;
+    codec_blocks(&b, 3, false);
+    gzip_all(&b);
+    meld = codec_meld(&m, &b, comp_gzip, "zstd-shuffle", 2);
+    if (meld != NULL) {
+        CHECK_OK(recon_meld_find_table(meld, "T", &table));
+        CHECK_STATUS(recon_meld_table_read_double(table, "x", d, 4, &n), RECON_UNSUPPORTED);
+        CHECK_STATUS(recon_meld_table_read_double(table, "negx", d, 4, &n), RECON_UNSUPPORTED);
+        CHECK_STATUS(recon_meld_table_read_double(table, "y", d, 4, &n), RECON_UNSUPPORTED);
+        /* The block itself is fine without the filter */
+        CHECK_OK(recon_meld_table_read_double(table, "z", d, 4, &n));
+        CHECK(n == 3 && d[1] == 1.5, "z %zu %g", n, d[1]);
+        CHECK_OK(recon_meld_find_object(meld, "o", &object));
+        CHECK_OK(recon_meld_object_n_fields(object, &n));
+        close_memory(meld, &m);
+    }
+    /* nil: no filter */
+    codec_blocks(&b, 3, false);
+    gzip_all(&b);
+    meld = codec_meld(&m, &b, comp_gzip, NULL, 3);
+    if (meld != NULL) {
+        CHECK_OK(recon_meld_find_table(meld, "T", &table));
+        CHECK_OK(recon_meld_table_read_double(table, "y", d, 4, &n));
+        CHECK(n == 3 && d[1] == 2.5, "y %zu %g", n, d[1]);
+        close_memory(meld, &m);
+    }
+    /* "shuffle" with comp false, nil or true */
+    for (kind = 0; kind < 3; kind++) {
+        codec_blocks(&b, 2, false);
+        shuffle_block(&b, 1, 2, 9);
+        meld = codec_meld(&m, &b, kind == 0 ? comp_false : kind == 1 ? comp_nil : comp_true, NULL, 1);
+        if (meld != NULL) {
+            CHECK_OK(recon_meld_find_table(meld, "T", &table));
+            CHECK_STATUS(recon_meld_table_read_double(table, "y", d, 4, &n),
+                    kind == 2 && !recon_supports_compression() ? RECON_UNSUPPORTED : RECON_DESERIALIZATION_ERROR);
+            if (kind < 2) {
+                CHECK_OK(recon_meld_table_read_double(table, "x", d, 4, &n));
+            }
+            close_memory(meld, &m);
+        }
+    }
+}
+
+/* gzip blocks damaged: each refused (not gzip, a bad CRC, cut short, bytes after it); two
+ * members one after another are read as one */
+static void damaged_gzip(int kind) {
+    blocks b;
+    memory m;
+    recon_meld* meld;
+    recon_meld_table* table;
+    recon_meld_object* object;
+    msgpack_sbuffer* x;
+    double d[4];
+    size_t n;
+    codec_blocks(&b, 3, false);
+    if (kind == 4) {
+        /* x: [0.5, then a second member with 1.5, 2.5]: a split array is still one column */
+        msgpack_sbuffer_clear(&(b.blocks[0]));
+        msgpack_pack_array(&(b.pk[0]), 3);
+        msgpack_pack_double(&(b.pk[0]), 0.5);
+        gzip_block(&b, 0);
+        x = &(b.blocks[0]);
+        {
+            blocks second;
+            blocks_init(&second, 1);
+            msgpack_pack_double(&(second.pk[0]), 1.5);
+            msgpack_pack_double(&(second.pk[0]), 2.5);
+            gzip_block(&second, 0);
+            msgpack_sbuffer_write(x, second.blocks[0].data, second.blocks[0].size);
+            blocks_destroy(&second);
+        }
+        gzip_block(&b, 1);
+        gzip_block(&b, 2);
+    } else {
+        gzip_all(&b);
+        x = &(b.blocks[0]);
+        if (kind == 0) {
+            x->data[1] = 0x8c;
+        } else if (kind == 1) {
+            x->data[x->size - 6] ^= 1;
+        } else if (kind == 2) {
+            x->size -= 3;
+        } else if (kind == 3) {
+            msgpack_sbuffer_write(x, "\0\0", 2);
+        } else {
+            x->data[x->size - 1] ^= 1;
+        }
+    }
+    meld = codec_meld(&m, &b, comp_gzip, NULL, 0);
+    if (meld != NULL) {
+        CHECK_OK(recon_meld_find_table(meld, "T", &table));
+        if (kind == 4) {
+            CHECK_OK(recon_meld_table_read_double(table, "x", d, 4, &n));
+            CHECK(n == 3 && d[2] == 2.5, "two members: %zu %g", n, d[2]);
+        } else {
+            CHECK_STATUS(recon_meld_table_read_double(table, "x", d, 4, &n), RECON_DESERIALIZATION_ERROR);
+        }
+        /* The object's block is intact */
+        CHECK_OK(recon_meld_find_object(meld, "o", &object));
+        CHECK_OK(recon_meld_object_n_fields(object, &n));
+        close_memory(meld, &m);
+    } else {
+        free(m.data);
+    }
+}
+
+static void codecs(void) {
+    const size_t lengths[] = {0, 1, 20, 70000};
+    size_t i;
+    int k;
+    unknown_codecs();
+    for (i = 0; i < sizeof lengths / sizeof lengths[0]; i++) {
+        shuffled(lengths[i], false);
+        shuffled(lengths[i], true);
+    }
+    for (k = 0; k < 7; k++) {
+        bad_shuffle(k);
+    }
+    filters();
+    for (k = 0; k < 6; k++) {
+        damaged_gzip(k);
+    }
+}
+
 int main(int argc, char** argv) {
     basic();
     damaged(MISSING, RECON_MISSING_DATA, RECON_OK);
@@ -535,6 +993,7 @@ int main(int argc, char** argv) {
     damaged(OBJECT_NOT_MAP, RECON_OK, RECON_DESERIALIZATION_ERROR);
     damaged(OBJECT_MISSING, RECON_OK, RECON_MISSING_DATA);
     not_melds();
+    codecs();
     if (argc > 1) {
         compressed(argv[1]);
     }

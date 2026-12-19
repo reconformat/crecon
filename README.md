@@ -19,7 +19,7 @@ See also:
   shared, with the headers, the CMake package and `crecon.pc`, msgpack-c, the two tools and every
   licence. The Linux archives are built on the current Ubuntu LTS runner (its glibc or newer).
 - **vcpkg**: `ports/crecon` is an overlay port (`vcpkg install crecon --overlay-ports=ports`,
-  with msgpack-c and bzip2 from vcpkg); it builds a release by its tag, or this checkout when
+  with msgpack-c, zlib and bzip2 from vcpkg); it builds a release by its tag, or this checkout when
   `CRECON_SOURCE_DIR` is set and kept (`VCPKG_KEEP_ENV_VARS=CRECON_SOURCE_DIR`).
 - **From source**, below.
 
@@ -31,9 +31,12 @@ melds.
 It depends on [msgpack-c](https://github.com/msgpack/msgpack-c) 6 or 7 (the C library): an
 installed copy is used if CMake finds one (set `CMAKE_PREFIX_PATH`), otherwise msgpack-c 7.0.2 is
 downloaded, built and installed with crecon (`-DCRECON_FETCH_MSGPACK=OFF` to forbid that).
-Compressed melds need bzip2: an installed libbz2 is used if CMake finds one, otherwise bzip2
-1.0.8's library sources are downloaded and compiled into crecon (`-DCRECON_FETCH_BZIP2=OFF` to
-forbid that; `-DCRECON_BZIP2=OFF` builds without bzip2, and compressed melds' data is then refused
+It also needs [zlib](https://zlib.net), for gzip melds: an installed zlib is used if CMake finds
+one, otherwise zlib 1.3.1's library sources are downloaded and compiled into crecon, their symbols
+renamed (`Z_PREFIX`) and hidden (`-DCRECON_FETCH_ZLIB=OFF` to forbid that).
+bzip2 melds (the older codec) need bzip2: an installed libbz2 is used if CMake finds one, otherwise
+bzip2 1.0.8's library sources are downloaded and compiled into crecon (`-DCRECON_FETCH_BZIP2=OFF`
+to forbid that; `-DCRECON_BZIP2=OFF` builds without bzip2, and bzip2 melds' data is then refused
 with `RECON_UNSUPPORTED`, though their names and metadata still read).
 
 ```
@@ -121,13 +124,23 @@ recon_meld_close(meld);
 A variable an interrupted writer left without data gives `RECON_MISSING_DATA`; the others still
 read.
 
+Melds may be compressed (recon-spec CLARIFICATIONS 7): `comp` `"gzip"` (each block a gzip
+member, always readable) or `true` (bzip2, when crecon has bzip2); float columns of a gzip meld
+may carry the shuffle filter (`"f": "shuffle"`, their bytes split into planes), which crecon
+undoes. `recon_meld_codec` says which codec a meld uses (`RECON_CODEC_NONE`, `_GZIP`, `_BZIP2`,
+or `_UNKNOWN` for any other `comp`). Data crecon cannot decode - an unknown codec, bzip2 without
+bzip2, an unknown filter - is refused with `RECON_UNSUPPORTED`, never read as something else; the
+header (names, metadata) still reads. An unknown filter makes only its own variable unreadable.
+
 A meld is written in two stages too: declare everything, then write each signal's column once,
-whole (aliases are stored as their signal's data), and each object's fields once. Options
-compress every block with bzip2 and store doubles as float 32:
+whole (aliases are stored as their signal's data), and each object's fields once. Options choose
+the codec and store doubles as float 32:
 
 ```c
-recon_meld_options options = {.compress = true, .single = false};
-recon_meld_create("run.mld", &options, &meld);  /* or recon_meld_create_io; options may be NULL */
+recon_meld_write_options options;
+recon_meld_write_options_init(&options);        /* gzip, shuffled, float 64 */
+options.single = false;
+recon_meld_create_ex("run.mld", &options, &meld);  /* or recon_meld_create_io_ex; options may be NULL (uncompressed) */
 recon_meld_add_table(meld, "run", &mtable);
 recon_meld_table_add_signal(mtable, "time");
 recon_meld_table_add_signal(mtable, "x");
@@ -137,13 +150,24 @@ recon_meld_table_write_double(mtable, "x", x, n);
 recon_meld_close(meld);       /* RECON_MISSING_DATA if a signal or object was never written */
 ```
 
+`codec` is `RECON_CODEC_GZIP` (what recon-spec says writers should use), `RECON_CODEC_BZIP2`
+(for readers that predate gzip) or `RECON_CODEC_NONE`. With gzip and `shuffle` (the default),
+every column that is all float 64 or all float 32 is stored shuffled, which usually compresses
+doubles markedly better; bzip2 blocks are never shuffled. A zero-initialised
+`recon_meld_write_options` means uncompressed, float 64. crecon 2.1's `recon_meld_options`
+(`{compress, single}`, with `recon_meld_create`, `_create_io` and `recon_wall2meld`) still works:
+`compress` now means the default codec, gzip, shuffled (in 2.1 it was bzip2); it is kept as it
+was, and the new options are a separate struct, so programs built against 2.1 keep working with a
+newer shared crecon.
+
 The header is rewritten in place at close, so a meld whose writer stopped early still opens (its
-data reads as missing), and there is no 4 GiB limit. `recon_wall2meld(wall, meld, options,
+data reads as missing), and there is no 4 GiB limit. `recon_wall2meld_ex(wall, meld, options,
 &skipped)` converts a file, `recon_wall_to_meld` an open wall.
 
 Three tools are built with crecon (`CRECON_BUILD_TOOLS`): `recon-dump FILE` prints a wall or meld
 as recon-spec's canonical JSON, which recon-spec's `tools/check.py` compares with its fixtures;
-`recon-wall2meld [-z] [-s] WALL MELD` converts a wall; `recon-write SCENARIO OUT` writes a
+`recon-wall2meld [-z | -j] [-n] [-s] WALL MELD` converts a wall (`-z` gzip, float columns shuffled;
+`-j` bzip2; `-n` no shuffling; `-s` doubles as float 32); `recon-write SCENARIO OUT` writes a
 scenario of recon-spec's read/write matrix (`matrix/README.md`) as a wall (`OUT` ending in
 `.wll`) or a meld, so the matrix can check that every implementation reads what crecon writes.
 
@@ -158,6 +182,8 @@ Third-party code, with its licence installed in `share/doc/crecon` beside crecon
 - [msgpack-c](https://github.com/msgpack/msgpack-c) (the C library), Boost Software License 1.0:
   a runtime dependency. When crecon downloads and builds it, it is installed alongside crecon
   with `LICENSE.msgpack-c` and `NOTICE.msgpack-c`; an installed copy carries its own.
+- [zlib](https://zlib.net) 1.3.1, the zlib licence: when no zlib is installed, its library
+  sources are compiled into crecon and its licence is installed as `LICENSE.zlib`.
 - [bzip2](https://sourceware.org/bzip2/) 1.0.8, a BSD-style licence: when no libbz2 is
   installed, its library sources are compiled into crecon and its licence is installed as
   `LICENSE.bzip2`.

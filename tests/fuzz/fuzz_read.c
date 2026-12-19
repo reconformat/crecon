@@ -5,7 +5,7 @@
  * Each input is opened from memory and everything it offers is read: tables, every variable in
  * every conversion, rows, column types, metadata and objects. The wall target then converts what
  * it read to a meld in memory and reads that back, so the meld writer and wall2meld are fuzzed
- * by every wall input too. Any status is fine; a crash, a sanitizer report, a leak or a hang is
+ * by every wall input too, with every codec and the shuffle filter. Any status is fine; a crash, a sanitizer report, a leak or a hang is
  * not.
  *
  * Copyright (c) 2026 CAE Tech Limited
@@ -176,8 +176,10 @@ static void read_meld(recon_meld* meld) {
     recon_meta* meta;
     const char *name, *transform;
     bool compressed;
+    recon_codec codec;
     msgpack_object value;
     recon_meld_is_compressed(meld, &compressed);
+    recon_meld_codec(meld, &codec);
     if (recon_meld_meta(meld, &meta) == RECON_OK) {
         read_meta(meta);
     }
@@ -307,19 +309,35 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     recon_io io = reader(&b);
     recon_wall* wall;
     recon_meld* meld;
-    recon_meld_options options = {false, false};
+    recon_meld_write_options options;
     if (recon_wall_open_io(&io, &wall) != RECON_OK) {
         return 0;
     }
     read_wall(wall);
-    /* Converted to a meld and read back: by the input's size, a quarter compressed (bzip2 is the
-       slow part) and half single, so every combination is reached */
-    options.compress = (size & 3) == 1 && recon_supports_compression();
+    /* Converted to a meld and read back: by the input's size, uncompressed, gzip shuffled, gzip
+       not shuffled, and (an eighth, being the slow part) bzip2; half single, so every
+       combination is reached and the shuffle filter sees float 32 and float 64 columns */
+    recon_meld_write_options_init(&options);
+    switch (size & 7) {
+        case 0: case 4:
+            options.codec = RECON_CODEC_NONE;
+            break;
+        case 2: case 5: case 6:
+            options.codec = RECON_CODEC_GZIP;
+            break;
+        case 3:
+            options.codec = RECON_CODEC_GZIP;
+            options.shuffle = false;
+            break;
+        default:
+            options.codec = recon_supports_compression() ? RECON_CODEC_BZIP2 : RECON_CODEC_GZIP;
+            break;
+    }
     options.single = (size & 2) != 0;
     io.context = &m;
     io.read_at = buffer_read;
     io.write_at = buffer_write;
-    if (recon_meld_create_io(&io, &options, &meld) == RECON_OK) {
+    if (recon_meld_create_io_ex(&io, &options, &meld) == RECON_OK) {
         recon_wall_to_meld(wall, meld, NULL);
         recon_meld_close(meld);
         m.data = m.out;
