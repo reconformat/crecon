@@ -63,3 +63,16 @@ add_test(NAME install-consumer
     "-DCRECON_PREFIX_PATH=${CMAKE_PREFIX_PATH}"
     "-DCRECON_MSGPACK_DIR=${msgpack-c_DIR}"
     -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/run.cmake)
+# recon-write: every recon-spec read/write matrix scenario (tests/scenarios, made by recon-spec's
+# tools/matrix.py) written as a wall and a meld and read back
+if(CRECON_BUILD_TOOLS)
+  foreach(scenario basic float32 sizes tables types unicode)
+    add_test(NAME recon-write-${scenario}
+      COMMAND ${CMAKE_COMMAND}
+        -DWRITE=$<TARGET_FILE:recon-write>
+        -DDUMP=$<TARGET_FILE:recon-dump>
+        -DSCENARIO=${CMAKE_CURRENT_SOURCE_DIR}/scenarios/${scenario}.msgpack
+        -DOUT=${CMAKE_CURRENT_BINARY_DIR}/scenario-${scenario}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/scenario.cmake)
+  endforeach()
+endif()

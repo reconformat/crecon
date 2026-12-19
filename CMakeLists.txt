@@ -15,7 +15,7 @@ include(FetchContent)
 
 option(BUILD_SHARED_LIBS "Build crecon as a shared library" OFF)
 option(CRECON_BUILD_TESTS "Build the crecon tests" ${PROJECT_IS_TOP_LEVEL})
-option(CRECON_BUILD_TOOLS "Build recon-dump and recon-wall2meld" ${PROJECT_IS_TOP_LEVEL})
+option(CRECON_BUILD_TOOLS "Build recon-dump, recon-wall2meld and recon-write" ${PROJECT_IS_TOP_LEVEL})
 option(CRECON_FETCH_MSGPACK "Download and build msgpack-c if no installed copy is found" ON)
 option(CRECON_BZIP2 "Read and write compressed melds (bzip2): an installed libbz2, else bzip2's sources built into crecon" ON)
 option(CRECON_FETCH_BZIP2 "Download bzip2's sources if no installed libbz2 is found" ON)
@@ -224,9 +224,9 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/crecon.pc
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 # recon-dump FILE: canonical JSON (recon-spec fixtures/README.md), for recon-spec's check.py;
-# recon-wall2meld [-z] [-s] WALL MELD
+# recon-wall2meld [-z] [-s] WALL MELD; recon-write SCENARIO OUT (recon-spec matrix/README.md)
 if(CRECON_BUILD_TOOLS)
-  foreach(tool recon-dump recon-wall2meld)
+  foreach(tool recon-dump recon-wall2meld recon-write)
     add_executable(${tool} tools/${tool}.c)
     target_link_libraries(${tool} PRIVATE crecon::crecon)
     if(MSVC)
