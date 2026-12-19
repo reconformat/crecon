@@ -1,5 +1,4 @@
 #include "crecon_impl.h"
-#include <math.h>
 
 /* DECLARING */
 
@@ -489,9 +488,9 @@ static recon_status resolve(recon_wall_table* table, const char* variable, size_
     return recon_transform_parse(table->aliases[i].transform, t);
 }
 
-/* Checks a column read: the variable, and room for every row */
+/* Checks a column read (the variable, and room for every row) and sets up the column */
 static recon_status begin_read(recon_wall_table* table, const char* variable, const void* values, size_t capacity, size_t* n,
-        size_t* column, recon_transform* t) {
+        recon_column* c, recon_transform* t) {
     recon_status status = loaded(table);
     if (status != RECON_OK) {
         return status;
@@ -499,135 +498,33 @@ static recon_status begin_read(recon_wall_table* table, const char* variable, co
     if (variable == NULL || n == NULL || (values == NULL && capacity > 0)) {
         return RECON_INVALID_ARGUMENT;
     }
-    status = resolve(table, variable, column, t);
+    status = resolve(table, variable, &(c->column), t);
     if (status != RECON_OK) {
         return status;
     }
+    c->rows = table->rows;
+    c->array = NULL;
+    c->n = table->nrows;
     *n = table->nrows;
     return table->nrows > capacity ? RECON_BUFFER_TOO_SMALL : RECON_OK;
 }
 
-static double to_double(const msgpack_object* o) {
-    switch (o->type) {
-        case MSGPACK_OBJECT_FLOAT32:
-        case MSGPACK_OBJECT_FLOAT64:
-            return o->via.f64;
-        case MSGPACK_OBJECT_POSITIVE_INTEGER:
-            return (double) o->via.u64;
-        case MSGPACK_OBJECT_NEGATIVE_INTEGER:
-            return (double) o->via.i64;
-        case MSGPACK_OBJECT_BOOLEAN:
-            return o->via.boolean ? 1.0 : 0.0;
-        default:
-            return NAN;
+#define RECON_READ_COLUMN(type, reader) \
+    recon_status recon_wall_table_read_##type(recon_wall_table* table, const char* variable, reader* values, size_t capacity, size_t* n) { \
+        recon_column c; \
+        recon_transform t; \
+        recon_status status = begin_read(table, variable, values, capacity, n, &c, &t); \
+        if (status == RECON_OK) { \
+            recon_column_read_##type(&c, &t, values); \
+        } \
+        return status; \
     }
-}
 
-static int64_t to_int64(const msgpack_object* o) {
-    double x;
-    switch (o->type) {
-        case MSGPACK_OBJECT_POSITIVE_INTEGER:
-            return o->via.u64 > (uint64_t) INT64_MAX ? INT64_MAX : (int64_t) o->via.u64;
-        case MSGPACK_OBJECT_NEGATIVE_INTEGER:
-            return o->via.i64;
-        case MSGPACK_OBJECT_BOOLEAN:
-            return o->via.boolean ? 1 : 0;
-        case MSGPACK_OBJECT_FLOAT32:
-        case MSGPACK_OBJECT_FLOAT64:
-            x = o->via.f64;
-            if (isnan(x)) {
-                return 0;
-            }
-            /* Half away from zero, saturating */
-            x = x < 0 ? ceil(x - 0.5) : floor(x + 0.5);
-            if (x >= 9223372036854775808.0) {
-                return INT64_MAX;
-            }
-            if (x < -9223372036854775808.0) {
-                return INT64_MIN;
-            }
-            return (int64_t) x;
-        default:
-            return 0;
-    }
-}
-
-static bool to_bool(const msgpack_object* o) {
-    switch (o->type) {
-        case MSGPACK_OBJECT_BOOLEAN:
-            return o->via.boolean;
-        case MSGPACK_OBJECT_POSITIVE_INTEGER:
-            return o->via.u64 != 0;
-        case MSGPACK_OBJECT_NEGATIVE_INTEGER:
-            return o->via.i64 != 0;
-        case MSGPACK_OBJECT_FLOAT32:
-        case MSGPACK_OBJECT_FLOAT64:
-            return o->via.f64 != 0.0;
-        default:
-            return false;
-    }
-}
-
-/* The value of a row's column, transformed */
-#define RECON_CELL(table, row, column, t) recon_transform_value(&(t), (table)->rows[row]->ptr[column])
-
-recon_status recon_wall_table_read_double(recon_wall_table* table, const char* variable, double* values, size_t capacity, size_t* n) {
-    size_t column, r;
-    recon_transform t;
-    msgpack_object o;
-    recon_status status = begin_read(table, variable, values, capacity, n, &column, &t);
-    for (r = 0; status == RECON_OK && r < table->nrows; r++) {
-        o = RECON_CELL(table, r, column, t);
-        values[r] = to_double(&o);
-    }
-    return status;
-}
-
-recon_status recon_wall_table_read_float(recon_wall_table* table, const char* variable, float* values, size_t capacity, size_t* n) {
-    size_t column, r;
-    recon_transform t;
-    msgpack_object o;
-    recon_status status = begin_read(table, variable, values, capacity, n, &column, &t);
-    for (r = 0; status == RECON_OK && r < table->nrows; r++) {
-        o = RECON_CELL(table, r, column, t);
-        values[r] = (float) to_double(&o);
-    }
-    return status;
-}
-
-recon_status recon_wall_table_read_int64(recon_wall_table* table, const char* variable, int64_t* values, size_t capacity, size_t* n) {
-    size_t column, r;
-    recon_transform t;
-    msgpack_object o;
-    recon_status status = begin_read(table, variable, values, capacity, n, &column, &t);
-    for (r = 0; status == RECON_OK && r < table->nrows; r++) {
-        o = RECON_CELL(table, r, column, t);
-        values[r] = to_int64(&o);
-    }
-    return status;
-}
-
-recon_status recon_wall_table_read_bool(recon_wall_table* table, const char* variable, bool* values, size_t capacity, size_t* n) {
-    size_t column, r;
-    recon_transform t;
-    msgpack_object o;
-    recon_status status = begin_read(table, variable, values, capacity, n, &column, &t);
-    for (r = 0; status == RECON_OK && r < table->nrows; r++) {
-        o = RECON_CELL(table, r, column, t);
-        values[r] = to_bool(&o);
-    }
-    return status;
-}
-
-recon_status recon_wall_table_read_value(recon_wall_table* table, const char* variable, msgpack_object* values, size_t capacity, size_t* n) {
-    size_t column, r;
-    recon_transform t;
-    recon_status status = begin_read(table, variable, values, capacity, n, &column, &t);
-    for (r = 0; status == RECON_OK && r < table->nrows; r++) {
-        values[r] = RECON_CELL(table, r, column, t);
-    }
-    return status;
-}
+RECON_READ_COLUMN(double, double)
+RECON_READ_COLUMN(float, float)
+RECON_READ_COLUMN(int64, int64_t)
+RECON_READ_COLUMN(bool, bool)
+RECON_READ_COLUMN(value, msgpack_object)
 
 static recon_status begin_row_read(recon_wall_table* table, size_t row, const void* values, size_t capacity) {
     recon_status status = loaded(table);
@@ -647,7 +544,7 @@ recon_status recon_wall_table_read_row_double(recon_wall_table* table, size_t ro
     size_t i;
     recon_status status = begin_row_read(table, row, values, capacity);
     for (i = 0; status == RECON_OK && i < table->nsignals; i++) {
-        values[i] = to_double(&(table->rows[row]->ptr[i]));
+        values[i] = recon_object_to_double(&(table->rows[row]->ptr[i]));
     }
     return status;
 }
@@ -662,51 +559,17 @@ recon_status recon_wall_table_read_row_value(recon_wall_table* table, size_t row
 }
 
 recon_status recon_wall_table_column_type(recon_wall_table* table, const char* variable, recon_column_type* type) {
-    size_t column, r;
+    recon_column c;
     recon_transform t;
-    msgpack_object o;
-    bool allbool = true, allint = true, allnum = true, inexact = false;
-    /* A double holds integers up to 2^53 exactly */
-    const uint64_t exact = (uint64_t) 1 << 53;
-    recon_status status = loaded(table);
-    if (status != RECON_OK) {
-        return status;
-    }
-    if (variable == NULL || type == NULL) {
+    size_t n;
+    recon_status status = begin_read(table, variable, NULL, 0, &n, &c, &t);
+    if (type == NULL) {
         return RECON_INVALID_ARGUMENT;
     }
-    status = resolve(table, variable, &column, &t);
-    if (status != RECON_OK) {
+    /* Only the type is wanted: no array, so "too small" is expected */
+    if (status != RECON_OK && status != RECON_BUFFER_TOO_SMALL) {
         return status;
     }
-    if (table->nrows == 0) {
-        *type = RECON_COLUMN_EMPTY;
-        return RECON_OK;
-    }
-    for (r = 0; r < table->nrows && (allbool || allnum); r++) {
-        o = RECON_CELL(table, r, column, t);
-        switch (o.type) {
-            case MSGPACK_OBJECT_BOOLEAN:
-                allint = allnum = false;
-                break;
-            case MSGPACK_OBJECT_POSITIVE_INTEGER:
-                allbool = false;
-                allint = allint && o.via.u64 <= (uint64_t) INT64_MAX;
-                inexact = inexact || o.via.u64 > exact;
-                break;
-            case MSGPACK_OBJECT_NEGATIVE_INTEGER:
-                allbool = false;
-                inexact = inexact || o.via.i64 < -(int64_t) exact;
-                break;
-            case MSGPACK_OBJECT_FLOAT32:
-            case MSGPACK_OBJECT_FLOAT64:
-                allbool = allint = false;
-                break;
-            default:
-                allbool = allint = allnum = false;
-                break;
-        }
-    }
-    *type = allbool ? RECON_COLUMN_BOOL : allint ? RECON_COLUMN_INT64 : allnum && !inexact ? RECON_COLUMN_DOUBLE : RECON_COLUMN_MIXED;
+    *type = recon_column_type_of(&c, &t);
     return RECON_OK;
 }

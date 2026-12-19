@@ -15,10 +15,15 @@ See also:
 ## Building
 
 crecon builds with CMake 3.20 or later (presets need 3.25) on Linux and Windows, with gcc, clang,
-MinGW-w64 or MSVC. It reads and writes the `wall` format; `meld` support is planned.
+MinGW-w64 or MSVC. It reads and writes the `wall` format and reads the `meld` format; writing
+melds is planned.
 It depends on [msgpack-c](https://github.com/msgpack/msgpack-c) 6 or 7 (the C library): an
 installed copy is used if CMake finds one (set `CMAKE_PREFIX_PATH`), otherwise msgpack-c 7.0.2 is
 downloaded, built and installed with crecon (`-DCRECON_FETCH_MSGPACK=OFF` to forbid that).
+Compressed melds need bzip2: an installed libbz2 is used if CMake finds one, otherwise bzip2
+1.0.8's library sources are downloaded and compiled into crecon (`-DCRECON_FETCH_BZIP2=OFF` to
+forbid that; `-DCRECON_BZIP2=OFF` builds without bzip2, and compressed melds' data is then refused
+with `RECON_UNSUPPORTED`, though their names and metadata still read).
 
 ```
 cmake --preset gcc          # or clang, mingw, msvc; add -DBUILD_SHARED_LIBS=ON for a shared library
@@ -83,6 +88,28 @@ values. Objects take field entries (`recon_wall_object_begin_fields` ... `end_fi
 be read from or written to any storage through `recon_io` callbacks (`recon_wall_open_io`,
 `recon_wall_create_io`). Truncated files open, and read up to their last complete entry
 (`recon_wall_is_truncated`).
+
+Melds are read the same way. Opening reads only the header; a column's bytes are read and decoded
+when it is first asked for, and kept until close (aliases share their signal's):
+
+```c
+recon_meld* meld;
+recon_meld_table* mtable;
+recon_meld_open("run.mld", &meld);              /* or recon_meld_open_io */
+recon_meld_find_table(meld, "run", &mtable);
+recon_meld_table_n_rows(mtable, &n);
+recon_meld_table_read_double(mtable, "x_mm", x_mm, n, &n);
+recon_meld_close(meld);
+```
+
+A variable an interrupted writer left without data gives `RECON_MISSING_DATA`; the others still
+read. `recon-dump FILE` (built with crecon, `CRECON_BUILD_TOOLS`) prints a wall or meld as
+recon-spec's canonical JSON, which recon-spec's `tools/check.py` compares with its fixtures.
+
+## Licence
+
+MIT (`LICENSE`). When bzip2 is compiled into crecon, its licence (BSD-style) is installed as
+`share/doc/crecon/LICENSE.bzip2`. msgpack-c is under the Boost Software License 1.0.
 
 crecon 2.0 replaced the 1.x API (`void*` handles, counts given up front); it reads every wall
 1.x wrote.

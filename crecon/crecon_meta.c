@@ -54,6 +54,10 @@ static recon_status add_key(recon_meta* meta, const char* key) {
     if (meta == NULL || key == NULL) {
         return RECON_INVALID_ARGUMENT;
     }
+    /* A meld's metadata is read only */
+    if (meta->wall == NULL) {
+        return RECON_WRONG_MODE;
+    }
     status = recon_wall_can_declare(meta->wall);
     if (status != RECON_OK) {
         return status;
@@ -133,7 +137,7 @@ static recon_status readable(const recon_meta* meta) {
     if (meta == NULL) {
         return RECON_INVALID_ARGUMENT;
     }
-    return meta->wall->reading ? RECON_OK : RECON_WRONG_MODE;
+    return meta->wall == NULL || meta->wall->reading ? RECON_OK : RECON_WRONG_MODE;
 }
 
 recon_status recon_meta_n_keys(recon_meta* meta, size_t* n) {

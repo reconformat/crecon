@@ -8,4 +8,5 @@ URL: @PROJECT_HOMEPAGE_URL@
 Version: @PROJECT_VERSION@
 Requires: msgpack-c
 Cflags: -I${includedir}/crecon
-Libs: -L${libdir} -lcrecon@CRECON_PC_LIBS_EXTRA@
+Libs: -L${libdir} -lcrecon@CRECON_PC_LIBS_BZIP2@@CRECON_PC_LIBS_EXTRA@
+@CRECON_PC_LIBS_PRIVATE@

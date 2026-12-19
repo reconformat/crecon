@@ -1,0 +1,689 @@
+/*
+ * Reading meld files (SPEC.md "Meld Format", CLARIFICATIONS 1.3, 3, 5.3, 5.4, 6, 7)
+ *
+ * Copyright (c) 2026 CAE Tech Limited
+ * SPDX-License-Identifier: MIT
+ */
+#include "crecon_impl.h"
+
+#define RECON_MELD_ID "recon:meld:v01"
+#define RECON_ID_SIZE 14
+#define RECON_FIXED_HEADER 18
+
+static void meta_free(recon_meta* meta) {
+    if (meta != NULL) {
+        recon_meta_destroy(meta);
+        free(meta);
+    }
+}
+
+static void table_free(recon_meld_table* table) {
+    size_t i;
+    for (i = 0; i < table->nvariables; i++) {
+        free(table->variables[i].name);
+        free(table->variables[i].transform);
+        meta_free(table->variables[i].meta);
+    }
+    free(table->variables);
+    recon_meta_destroy(&(table->meta));
+    free(table->name);
+    free(table);
+}
+
+static void object_free(recon_meld_object* object) {
+    recon_meta_destroy(&(object->meta));
+    free(object->name);
+    free(object);
+}
+
+static void meld_free(recon_meld* meld) {
+    size_t i;
+    for (i = 0; i < meld->ntables; i++) {
+        table_free(meld->tables[i]);
+    }
+    free(meld->tables);
+    for (i = 0; i < meld->nobjects; i++) {
+        object_free(meld->objects[i]);
+    }
+    free(meld->objects);
+    for (i = 0; i < meld->nblocks; i++) {
+        msgpack_unpacked_destroy(&(meld->blocks[i]->unpacked));
+        free(meld->blocks[i]->data);
+        free(meld->blocks[i]);
+    }
+    free(meld->blocks);
+    recon_meta_destroy(&(meld->meta));
+    msgpack_unpacked_destroy(&(meld->header));
+    free(meld->headerdata);
+    free(meld);
+}
+
+static recon_status meld_close_free(recon_meld* meld, recon_status status) {
+    if (meld->io.close != NULL && meld->io.close(meld->io.context) != 0 && status == RECON_OK) {
+        status = RECON_READ_ERROR;
+    }
+    meld_free(meld);
+    return status;
+}
+
+/* HEADER */
+
+/* A header value that must be a map, or absent or nil (NULL) */
+static recon_status header_map(const msgpack_object* parent, const char* key, const msgpack_object** out) {
+    const msgpack_object* v = recon_map_find(parent, key);
+    *out = NULL;
+    if (v == NULL || v->type == MSGPACK_OBJECT_NIL) {
+        return RECON_OK;
+    }
+    if (v->type != MSGPACK_OBJECT_MAP) {
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    *out = v;
+    return RECON_OK;
+}
+
+/* "i" and "l": unsigned integers, or the data is missing (6.4) */
+static recon_block_ref block_ref(const msgpack_object* map) {
+    recon_block_ref ref;
+    const msgpack_object* i = recon_map_find(map, "i");
+    const msgpack_object* l = recon_map_find(map, "l");
+    ref.present = i != NULL && l != NULL && i->type == MSGPACK_OBJECT_POSITIVE_INTEGER && l->type == MSGPACK_OBJECT_POSITIVE_INTEGER;
+    ref.offset = ref.present ? i->via.u64 : 0;
+    ref.length = ref.present ? l->via.u64 : 0;
+    return ref;
+}
+
+static recon_status read_table(recon_meld* meld, const msgpack_object* key, const msgpack_object* value) {
+    const msgpack_object *vars, *toff, *off, *t;
+    recon_meld_table* table;
+    recon_meld_variable* variable;
+    uint32_t i;
+    recon_status status;
+    if (value->type != MSGPACK_OBJECT_MAP) {
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    vars = recon_map_find(value, "vars");
+    if (vars != NULL && vars->type != MSGPACK_OBJECT_ARRAY && vars->type != MSGPACK_OBJECT_NIL) {
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    status = header_map(value, "toff", &toff);
+    if (status != RECON_OK) {
+        return status;
+    }
+    if (!recon_grow((void**) &(meld->tables), &(meld->atables), meld->ntables, sizeof (recon_meld_table*))) {
+        return RECON_OUT_OF_MEMORY;
+    }
+    table = (recon_meld_table*) calloc(1, sizeof (recon_meld_table));
+    if (table == NULL) {
+        return RECON_OUT_OF_MEMORY;
+    }
+    table->meld = meld;
+    table->name = recon_str_copy(key);
+    recon_meta_init(&(table->meta), NULL);
+    meld->tables[meld->ntables++] = table;
+    if (table->name == NULL) {
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    recon_meta_set_map(&(table->meta), recon_map_find(value, "tmeta"));
+    table->vmeta.type = MSGPACK_OBJECT_NIL;
+    if (recon_map_find(value, "vmeta") != NULL) {
+        table->vmeta = *recon_map_find(value, "vmeta");
+    }
+    for (i = 0; vars != NULL && vars->type == MSGPACK_OBJECT_ARRAY && i < vars->via.array.size; i++) {
+        if (!recon_grow((void**) &(table->variables), &(table->avariables), table->nvariables, sizeof (recon_meld_variable))) {
+            return RECON_OUT_OF_MEMORY;
+        }
+        variable = &(table->variables[table->nvariables]);
+        memset(variable, 0, sizeof (recon_meld_variable));
+        variable->name = recon_str_copy(&(vars->via.array.ptr[i]));
+        if (variable->name == NULL) {
+            return RECON_DESERIALIZATION_ERROR;
+        }
+        table->nvariables++;
+        /* Every variable has an entry in toff (5.3.2) */
+        off = recon_map_find(toff, variable->name);
+        if (off == NULL || off->type != MSGPACK_OBJECT_MAP) {
+            return RECON_DESERIALIZATION_ERROR;
+        }
+        variable->block = block_ref(off);
+        t = recon_map_find(off, "t");
+        if (t != NULL && t->type != MSGPACK_OBJECT_STR && t->type != MSGPACK_OBJECT_NIL) {
+            return RECON_DESERIALIZATION_ERROR;
+        }
+        /* "" is no transform (8.1); an invalid one is kept and refused when read (8.3) */
+        if (t != NULL && t->type == MSGPACK_OBJECT_STR && t->via.str.size > 0) {
+            variable->transform = recon_str_copy(t);
+            if (variable->transform == NULL) {
+                return RECON_OUT_OF_MEMORY;
+            }
+        }
+    }
+    return RECON_OK;
+}
+
+static recon_status read_object(recon_meld* meld, const msgpack_object* key, const msgpack_object* value) {
+    recon_meld_object* object;
+    if (value->type != MSGPACK_OBJECT_MAP) {
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    if (!recon_grow((void**) &(meld->objects), &(meld->aobjects), meld->nobjects, sizeof (recon_meld_object*))) {
+        return RECON_OUT_OF_MEMORY;
+    }
+    object = (recon_meld_object*) calloc(1, sizeof (recon_meld_object));
+    if (object == NULL) {
+        return RECON_OUT_OF_MEMORY;
+    }
+    object->meld = meld;
+    object->name = recon_str_copy(key);
+    recon_meta_init(&(object->meta), NULL);
+    meld->objects[meld->nobjects++] = object;
+    if (object->name == NULL) {
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    recon_meta_set_map(&(object->meta), recon_map_find(value, "ometa"));
+    object->block = block_ref(value);
+    return RECON_OK;
+}
+
+static recon_status read_header(recon_meld* meld, const msgpack_object* root) {
+    const msgpack_object *tabs, *objs, *comp;
+    uint32_t i;
+    recon_status status;
+    if (root->type != MSGPACK_OBJECT_MAP) {
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    recon_meta_set_map(&(meld->meta), recon_map_find(root, "fmeta"));
+    /* Compressed only if comp is true (3, 7.1) */
+    comp = recon_map_find(root, "comp");
+    meld->compressed = comp != NULL && comp->type == MSGPACK_OBJECT_BOOLEAN && comp->via.boolean;
+    status = header_map(root, "tabs", &tabs);
+    if (status == RECON_OK) {
+        status = header_map(root, "objs", &objs);
+    }
+    for (i = 0; status == RECON_OK && tabs != NULL && i < tabs->via.map.size; i++) {
+        status = read_table(meld, &(tabs->via.map.ptr[i].key), &(tabs->via.map.ptr[i].val));
+    }
+    for (i = 0; status == RECON_OK && objs != NULL && i < objs->via.map.size; i++) {
+        status = read_object(meld, &(objs->via.map.ptr[i].key), &(objs->via.map.ptr[i].val));
+    }
+    return status;
+}
+
+recon_status recon_meld_open_io(const recon_io* io, recon_meld** out) {
+    recon_meld* meld;
+    unsigned char fixed[RECON_FIXED_HEADER];
+    uint32_t size;
+    size_t got, offset = 0;
+    msgpack_unpack_return ret;
+    recon_status status;
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (io == NULL || out == NULL || io->read_at == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    meld = (recon_meld*) calloc(1, sizeof (recon_meld));
+    if (meld == NULL) {
+        if (io->close != NULL) {
+            io->close(io->context);
+        }
+        return RECON_OUT_OF_MEMORY;
+    }
+    meld->io = *io;
+    msgpack_unpacked_init(&(meld->header));
+    recon_meta_init(&(meld->meta), NULL);
+    status = recon_io_read(io, 0, fixed, RECON_FIXED_HEADER, &got);
+    if (status != RECON_OK) {
+        return meld_close_free(meld, status);
+    }
+    /* 1.1.4 */
+    if (got < RECON_FIXED_HEADER || memcmp(fixed, RECON_MELD_ID, RECON_ID_SIZE) != 0) {
+        return meld_close_free(meld, RECON_WRONG_FILE_TYPE);
+    }
+    size = recon_get_u32(fixed + RECON_ID_SIZE);
+    status = recon_io_read_alloc(io, RECON_FIXED_HEADER, size, &(meld->headerdata), &got);
+    if (status != RECON_OK) {
+        return meld_close_free(meld, status);
+    }
+    if (got < size) {
+        return meld_close_free(meld, RECON_READ_ERROR);
+    }
+    ret = msgpack_unpack_next(&(meld->header), meld->headerdata, size, &offset);
+    if (ret != MSGPACK_UNPACK_SUCCESS && ret != MSGPACK_UNPACK_EXTRA_BYTES) {
+        return meld_close_free(meld, RECON_DESERIALIZATION_ERROR);
+    }
+    meld->datastart = RECON_FIXED_HEADER + (uint64_t) size;
+    status = read_header(meld, &(meld->header.data));
+    if (status != RECON_OK) {
+        return meld_close_free(meld, status);
+    }
+    *out = meld;
+    return RECON_OK;
+}
+
+recon_status recon_meld_open(const char* path, recon_meld** out) {
+    recon_io io;
+    recon_status status;
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (path == NULL || out == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    status = recon_io_file(path, false, &io);
+    return status == RECON_OK ? recon_meld_open_io(&io, out) : status;
+}
+
+recon_status recon_meld_close(recon_meld* meld) {
+    return meld == NULL ? RECON_OK : meld_close_free(meld, RECON_OK);
+}
+
+recon_status recon_meld_is_compressed(recon_meld* meld, bool* compressed) {
+    if (meld == NULL || compressed == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    *compressed = meld->compressed;
+    return RECON_OK;
+}
+
+recon_status recon_meld_meta(recon_meld* meld, recon_meta** meta) {
+    if (meld == NULL || meta == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    *meta = &(meld->meta);
+    return RECON_OK;
+}
+
+/* BLOCKS */
+
+/* A block's value, read and decoded on first use and kept: aliases share their signal's block */
+static recon_status load_block(recon_meld* meld, const recon_block_ref* ref, const msgpack_object** value) {
+    recon_block* block;
+    char *raw, *data;
+    size_t i, got, size, offset = 0;
+    recon_status status;
+    msgpack_unpack_return ret;
+    if (!ref->present) {
+        return RECON_MISSING_DATA;
+    }
+    for (i = 0; i < meld->nblocks; i++) {
+        if (meld->blocks[i]->offset == ref->offset && meld->blocks[i]->length == ref->length) {
+            *value = &(meld->blocks[i]->unpacked.data);
+            return RECON_OK;
+        }
+    }
+    /* A block lies after the header and within the file (1.3.3) */
+    if (ref->offset < meld->datastart || ref->length > (uint64_t) SIZE_MAX || ref->offset > UINT64_MAX - ref->length) {
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    if (meld->compressed && !recon_supports_compression()) {
+        return RECON_UNSUPPORTED;
+    }
+    status = recon_io_read_alloc(&(meld->io), ref->offset, (size_t) ref->length, &raw, &got);
+    if (status != RECON_OK) {
+        return status;
+    }
+    if (got < ref->length) {
+        free(raw);
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    data = raw;
+    size = got;
+    if (meld->compressed) {
+        status = recon_bunzip2(raw, got, &data, &size);
+        free(raw);
+        if (status != RECON_OK) {
+            return status;
+        }
+    }
+    if (!recon_grow((void**) &(meld->blocks), &(meld->ablocks), meld->nblocks, sizeof (recon_block*))
+            || (block = (recon_block*) calloc(1, sizeof (recon_block))) == NULL) {
+        free(data);
+        return RECON_OUT_OF_MEMORY;
+    }
+    block->offset = ref->offset;
+    block->length = ref->length;
+    block->data = data;
+    msgpack_unpacked_init(&(block->unpacked));
+    ret = msgpack_unpack_next(&(block->unpacked), data, size, &offset);
+    if (ret != MSGPACK_UNPACK_SUCCESS && ret != MSGPACK_UNPACK_EXTRA_BYTES) {
+        msgpack_unpacked_destroy(&(block->unpacked));
+        free(data);
+        free(block);
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    meld->blocks[meld->nblocks++] = block;
+    *value = &(block->unpacked.data);
+    return RECON_OK;
+}
+
+/* TABLES */
+
+recon_status recon_meld_n_tables(recon_meld* meld, size_t* n) {
+    if (meld == NULL || n == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    *n = meld->ntables;
+    return RECON_OK;
+}
+
+recon_status recon_meld_get_table(recon_meld* meld, size_t index, recon_meld_table** table) {
+    if (meld == NULL || table == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    if (index >= meld->ntables) {
+        return RECON_NOT_FOUND;
+    }
+    *table = meld->tables[index];
+    return RECON_OK;
+}
+
+recon_status recon_meld_find_table(recon_meld* meld, const char* name, recon_meld_table** table) {
+    size_t i;
+    if (meld == NULL || name == NULL || table == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    for (i = 0; i < meld->ntables; i++) {
+        if (strcmp(meld->tables[i]->name, name) == 0) {
+            *table = meld->tables[i];
+            return RECON_OK;
+        }
+    }
+    return RECON_NOT_FOUND;
+}
+
+recon_status recon_meld_table_name(recon_meld_table* table, const char** name) {
+    if (table == NULL || name == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    *name = table->name;
+    return RECON_OK;
+}
+
+recon_status recon_meld_table_meta(recon_meld_table* table, recon_meta** meta) {
+    if (table == NULL || meta == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    *meta = &(table->meta);
+    return RECON_OK;
+}
+
+recon_status recon_meld_table_n_variables(recon_meld_table* table, size_t* n) {
+    if (table == NULL || n == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    *n = table->nvariables;
+    return RECON_OK;
+}
+
+recon_status recon_meld_table_variable(recon_meld_table* table, size_t index, const char** name, const char** transform) {
+    if (table == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    if (index >= table->nvariables) {
+        return RECON_NOT_FOUND;
+    }
+    if (name != NULL) {
+        *name = table->variables[index].name;
+    }
+    if (transform != NULL) {
+        *transform = table->variables[index].transform;
+    }
+    return RECON_OK;
+}
+
+static recon_meld_variable* find_variable(recon_meld_table* table, const char* name) {
+    size_t i;
+    for (i = 0; i < table->nvariables; i++) {
+        if (strcmp(table->variables[i].name, name) == 0) {
+            return &(table->variables[i]);
+        }
+    }
+    return NULL;
+}
+
+recon_status recon_meld_table_variable_meta(recon_meld_table* table, const char* name, recon_meta** meta) {
+    recon_meld_variable* variable;
+    recon_status status;
+    if (table == NULL || name == NULL || meta == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    variable = find_variable(table, name);
+    if (variable == NULL) {
+        return RECON_NOT_FOUND;
+    }
+    status = recon_meta_get_or_make(&(variable->meta), NULL);
+    if (status != RECON_OK) {
+        return status;
+    }
+    recon_meta_set_map(variable->meta, recon_map_find(&(table->vmeta), name));
+    *meta = variable->meta;
+    return RECON_OK;
+}
+
+/* A variable's column: an array (5.3.4) */
+static recon_status load_column(recon_meld_table* table, const recon_meld_variable* variable, const msgpack_object_array** array) {
+    const msgpack_object* value;
+    recon_status status = load_block(table->meld, &(variable->block), &value);
+    if (status != RECON_OK) {
+        return status;
+    }
+    if (value->type != MSGPACK_OBJECT_ARRAY) {
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    *array = &(value->via.array);
+    return RECON_OK;
+}
+
+recon_status recon_meld_table_n_rows(recon_meld_table* table, size_t* n) {
+    const msgpack_object_array* array;
+    size_t i;
+    recon_status status;
+    if (table == NULL || n == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    for (i = 0; i < table->nvariables; i++) {
+        if (table->variables[i].block.present) {
+            status = load_column(table, &(table->variables[i]), &array);
+            if (status != RECON_OK) {
+                return status;
+            }
+            *n = array->size;
+            return RECON_OK;
+        }
+    }
+    *n = 0;
+    return RECON_OK;
+}
+
+/* Checks a column read (the variable, its data and room for it) and sets up the column */
+static recon_status begin_read(recon_meld_table* table, const char* name, const void* values, size_t capacity, size_t* n,
+        recon_column* c, recon_transform* t) {
+    recon_meld_variable* variable;
+    const msgpack_object_array* array;
+    size_t rows;
+    recon_status status;
+    if (table == NULL || name == NULL || n == NULL || (values == NULL && capacity > 0)) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    variable = find_variable(table, name);
+    if (variable == NULL) {
+        return RECON_NOT_FOUND;
+    }
+    status = recon_transform_parse(variable->transform, t);
+    if (status == RECON_OK) {
+        status = load_column(table, variable, &array);
+    }
+    if (status == RECON_OK) {
+        status = recon_meld_table_n_rows(table, &rows);
+    }
+    if (status != RECON_OK) {
+        return status;
+    }
+    /* A table's columns have one length (5.3.4) */
+    if (array->size != rows) {
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    c->rows = NULL;
+    c->column = 0;
+    c->array = array;
+    c->n = array->size;
+    *n = array->size;
+    return array->size > capacity ? RECON_BUFFER_TOO_SMALL : RECON_OK;
+}
+
+#define RECON_READ_COLUMN(type, reader) \
+    recon_status recon_meld_table_read_##type(recon_meld_table* table, const char* variable, reader* values, size_t capacity, size_t* n) { \
+        recon_column c; \
+        recon_transform t; \
+        recon_status status = begin_read(table, variable, values, capacity, n, &c, &t); \
+        if (status == RECON_OK) { \
+            recon_column_read_##type(&c, &t, values); \
+        } \
+        return status; \
+    }
+
+RECON_READ_COLUMN(double, double)
+RECON_READ_COLUMN(float, float)
+RECON_READ_COLUMN(int64, int64_t)
+RECON_READ_COLUMN(bool, bool)
+RECON_READ_COLUMN(value, msgpack_object)
+
+recon_status recon_meld_table_column_type(recon_meld_table* table, const char* variable, recon_column_type* type) {
+    recon_column c;
+    recon_transform t;
+    size_t n;
+    recon_status status;
+    if (type == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    status = begin_read(table, variable, NULL, 0, &n, &c, &t);
+    if (status != RECON_OK && status != RECON_BUFFER_TOO_SMALL) {
+        return status;
+    }
+    *type = recon_column_type_of(&c, &t);
+    return RECON_OK;
+}
+
+/* OBJECTS */
+
+recon_status recon_meld_n_objects(recon_meld* meld, size_t* n) {
+    if (meld == NULL || n == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    *n = meld->nobjects;
+    return RECON_OK;
+}
+
+recon_status recon_meld_get_object(recon_meld* meld, size_t index, recon_meld_object** object) {
+    if (meld == NULL || object == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    if (index >= meld->nobjects) {
+        return RECON_NOT_FOUND;
+    }
+    *object = meld->objects[index];
+    return RECON_OK;
+}
+
+recon_status recon_meld_find_object(recon_meld* meld, const char* name, recon_meld_object** object) {
+    size_t i;
+    if (meld == NULL || name == NULL || object == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    for (i = 0; i < meld->nobjects; i++) {
+        if (strcmp(meld->objects[i]->name, name) == 0) {
+            *object = meld->objects[i];
+            return RECON_OK;
+        }
+    }
+    return RECON_NOT_FOUND;
+}
+
+recon_status recon_meld_object_name(recon_meld_object* object, const char** name) {
+    if (object == NULL || name == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    *name = object->name;
+    return RECON_OK;
+}
+
+recon_status recon_meld_object_meta(recon_meld_object* object, recon_meta** meta) {
+    if (object == NULL || meta == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    *meta = &(object->meta);
+    return RECON_OK;
+}
+
+/* An object's fields: a map (5.4) */
+static recon_status load_fields(recon_meld_object* object, const msgpack_object_map** map) {
+    const msgpack_object* value;
+    recon_status status;
+    if (object == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    status = load_block(object->meld, &(object->block), &value);
+    if (status != RECON_OK) {
+        return status;
+    }
+    if (value->type != MSGPACK_OBJECT_MAP) {
+        return RECON_DESERIALIZATION_ERROR;
+    }
+    *map = &(value->via.map);
+    return RECON_OK;
+}
+
+recon_status recon_meld_object_n_fields(recon_meld_object* object, size_t* n) {
+    const msgpack_object_map* map;
+    recon_status status = load_fields(object, &map);
+    if (status == RECON_OK) {
+        if (n == NULL) {
+            return RECON_INVALID_ARGUMENT;
+        }
+        *n = map->size;
+    }
+    return status;
+}
+
+recon_status recon_meld_object_field(recon_meld_object* object, size_t index, const char** name, size_t* name_length, msgpack_object* value) {
+    const msgpack_object_map* map;
+    const msgpack_object* key;
+    recon_status status = load_fields(object, &map);
+    if (status != RECON_OK) {
+        return status;
+    }
+    if (index >= map->size) {
+        return RECON_NOT_FOUND;
+    }
+    key = &(map->ptr[index].key);
+    if (name != NULL) {
+        *name = key->type == MSGPACK_OBJECT_STR ? key->via.str.ptr : NULL;
+    }
+    if (name_length != NULL) {
+        *name_length = key->type == MSGPACK_OBJECT_STR ? key->via.str.size : 0;
+    }
+    if (value != NULL) {
+        *value = map->ptr[index].val;
+    }
+    return RECON_OK;
+}
+
+recon_status recon_meld_object_find_field(recon_meld_object* object, const char* name, msgpack_object* value) {
+    const msgpack_object_map* map;
+    uint32_t i;
+    recon_status status = load_fields(object, &map);
+    if (status != RECON_OK) {
+        return status;
+    }
+    if (name == NULL || value == NULL) {
+        return RECON_INVALID_ARGUMENT;
+    }
+    for (i = 0; i < map->size; i++) {
+        if (recon_key_is(&(map->ptr[i].key), name)) {
+            *value = map->ptr[i].val;
+            return RECON_OK;
+        }
+    }
+    return RECON_NOT_FOUND;
+}

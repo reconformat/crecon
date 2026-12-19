@@ -44,10 +44,40 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: lukka/get-cmake@v4.5.1
-      - run: sudo apt-get update && sudo apt-get install -y libmsgpack-c-dev
-      - run: cmake --preset gcc -DCRECON_FETCH_MSGPACK=OFF
+      - run: sudo apt-get update && sudo apt-get install -y libmsgpack-c-dev libbz2-dev
+      # Installed libbz2 too, no bzip2 download allowed
+      - run: cmake --preset gcc -DCRECON_FETCH_MSGPACK=OFF -DCRECON_FETCH_BZIP2=OFF
       - run: cmake --build --preset gcc
       - run: ctest --preset gcc
+
+  no-bzip2:
+    # Built without bzip2: compressed melds are refused (meldtest), their headers still read
+    name: Linux gcc, no bzip2
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: lukka/get-cmake@v4.5.1
+      - run: cmake --preset gcc -DCRECON_BZIP2=OFF
+      - run: cmake --build --preset gcc
+      - run: ctest --preset gcc
+
+  conformance:
+    # recon-spec's own checker, run against recon-dump on every fixture, built with ASan + UBSan
+    # (a leak or undefined behaviour exits non-zero, which fails the fixture)
+    name: recon-spec check.py (ASan + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: reconformat/recon-spec
+          # The fixtures copied into tests/fixtures
+          ref: a37d51b2975ef7fea65d50eb21e1452d41427363
+          path: recon-spec
+      - uses: lukka/get-cmake@v4.5.1
+      - run: cmake --preset sanitize
+      - run: cmake --build --preset sanitize
+      - run: python3 recon-spec/tools/check.py build/sanitize/bin/recon-dump
 
   sanitize:
     # With leak detection (ASAN_OPTIONS in the sanitize test preset)

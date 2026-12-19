@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(crecon
-  VERSION 2.0.0
-  DESCRIPTION "C implementation of the recon wall simulation-results format"
+  VERSION 2.1.0
+  DESCRIPTION "C implementation of the recon wall and meld simulation-results formats"
   HOMEPAGE_URL "https://github.com/reconformat/crecon"
   LANGUAGES C)
 
@@ -12,7 +12,10 @@ include(FetchContent)
 
 option(BUILD_SHARED_LIBS "Build crecon as a shared library" OFF)
 option(CRECON_BUILD_TESTS "Build the crecon tests" ${PROJECT_IS_TOP_LEVEL})
+option(CRECON_BUILD_TOOLS "Build recon-dump" ${PROJECT_IS_TOP_LEVEL})
 option(CRECON_FETCH_MSGPACK "Download and build msgpack-c if no installed copy is found" ON)
+option(CRECON_BZIP2 "Read compressed melds (bzip2): an installed libbz2, else bzip2's sources built into crecon" ON)
+option(CRECON_FETCH_BZIP2 "Download bzip2's sources if no installed libbz2 is found" ON)
 option(CRECON_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (gcc/clang)" OFF)
 
 # msgpack-c has no export annotations: export every symbol from its Windows DLL. crecon's
@@ -49,7 +52,10 @@ else()
 endif()
 
 set(CRECON_SOURCES
+  crecon/crecon_bzip2.c
+  crecon/crecon_column.c
   crecon/crecon_io.c
+  crecon/crecon_meld.c
   crecon/crecon_meta.c
   crecon/crecon_object.c
   crecon/crecon_table.c
@@ -99,6 +105,50 @@ if(UNIX)
   target_link_libraries(crecon PUBLIC m)
   set(CRECON_PC_LIBS_EXTRA " -lm")
 endif()
+
+# bzip2, for compressed melds: an installed libbz2 if there is one (a static crecon's consumers
+# then link it too), else bzip2 1.0.8's library sources compiled into crecon, hidden like the rest
+set(CRECON_BZIP2_SOURCE "none")
+set(CRECON_BZIP2_INSTALLED OFF)
+set(CRECON_PC_LIBS_BZIP2 "")
+set(CRECON_PC_LIBS_PRIVATE "")
+if(CRECON_BZIP2)
+  find_package(BZip2 QUIET)
+  if(BZIP2_FOUND)
+    target_link_libraries(crecon PRIVATE BZip2::BZip2)
+    set(CRECON_BZIP2_SOURCE "installed")
+    if(BUILD_SHARED_LIBS)
+      set(CRECON_PC_LIBS_PRIVATE "Libs.private: -lbz2")
+    else()
+      # A static crecon's consumers link libbz2 themselves
+      set(CRECON_BZIP2_INSTALLED ON)
+      set(CRECON_PC_LIBS_BZIP2 " -lbz2")
+    endif()
+  elseif(CRECON_FETCH_BZIP2)
+    FetchContent_Declare(bzip2
+      URL https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
+      URL_HASH SHA256=ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
+      DOWNLOAD_EXTRACT_TIMESTAMP ON)
+    # No CMakeLists.txt in it: this only downloads and unpacks
+    FetchContent_MakeAvailable(bzip2)
+    set(CRECON_BZIP2_FILES blocksort.c huffman.c crctable.c randtable.c compress.c decompress.c bzlib.c)
+    list(TRANSFORM CRECON_BZIP2_FILES PREPEND ${bzip2_SOURCE_DIR}/)
+    target_sources(crecon PRIVATE ${CRECON_BZIP2_FILES})
+    # Not crecon's code: no warnings from it
+    set_source_files_properties(${CRECON_BZIP2_FILES} PROPERTIES COMPILE_OPTIONS "$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>")
+    target_include_directories(crecon PRIVATE ${bzip2_SOURCE_DIR})
+    # No stdio: crecon supplies bz_internal_error
+    target_compile_definitions(crecon PRIVATE BZ_NO_STDIO)
+    set(CRECON_BZIP2_SOURCE "bundled")
+    install(FILES ${bzip2_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/crecon RENAME LICENSE.bzip2)
+  endif()
+  if(CRECON_BZIP2_SOURCE STREQUAL "none")
+    message(WARNING "crecon: no libbz2 and CRECON_FETCH_BZIP2 is OFF: compressed melds cannot be read")
+  else()
+    target_compile_definitions(crecon PRIVATE CRECON_HAVE_BZIP2)
+  endif()
+endif()
+message(STATUS "crecon: bzip2 ${CRECON_BZIP2_SOURCE}")
 
 if(MSVC)
   target_compile_definitions(crecon PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -154,6 +204,19 @@ endforeach()
 configure_file(cmake/crecon.pc.in ${CMAKE_CURRENT_BINARY_DIR}/crecon.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/crecon.pc
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+# recon-dump FILE: canonical JSON (recon-spec fixtures/README.md), for recon-spec's check.py
+if(CRECON_BUILD_TOOLS)
+  add_executable(recon-dump tools/recon-dump.c)
+  target_link_libraries(recon-dump PRIVATE crecon::crecon)
+  if(MSVC)
+    target_compile_definitions(recon-dump PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
+  if(UNIX)
+    target_link_libraries(recon-dump PRIVATE m)
+  endif()
+  install(TARGETS recon-dump RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 
 if(CRECON_BUILD_TESTS)
   enable_testing()
